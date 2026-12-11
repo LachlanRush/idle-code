@@ -55,7 +55,7 @@ Open, Build button → Waiting
 
 - Every thread has a **mode**, shown as an **Ask / Build** switch on open cards:
   - **Ask**: like a chat. Each message is answered straight away, any time of day, read-only. For questions,
-    research and plan-only tickets. The card shows the whole conversation like Claude's chat: my messages in bubbles on the
+    research and plan-only tickets. The card shows the conversation in a fixed-height chat box (scroll inside it for earlier messages): my messages in bubbles on the
     right, Claude's replies as plain text, newest at the bottom.
   - **Build**: changes. Enter sends for tonight; Ctrl+Enter (or ⚡ on the card) runs it now. The card shows only the title, the ask and the
     latest reply.
