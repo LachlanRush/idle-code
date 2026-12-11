@@ -238,7 +238,7 @@ The idle-code page is reachable only over Tailscale.
   words when I reply, summed up by the next run), and on open cards Claude's latest reply under a divider.
 - Sending: in Ask mode **Enter** sends and it's answered straight away; in Build mode **Enter** = tonight,
   **Ctrl+Enter** = now. **Shift+Enter** = new line. Waiting cards show only "Running" when one is running, and have ⚡ (run now; gone once it will run now) and ✕
-  (close); open cards have a reply box and **Close**.
+  (throw away); open cards have the Ask / Build switch, a reply box, and **Resolve** or **Build**.
 - The review list (§8).
 - A small usage line: today's weekly-share use, 5-hour use, and what's running.
 
