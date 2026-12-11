@@ -60,11 +60,12 @@ Open, Build button → Waiting
     project read-only. For questions, research and plan-only tickets.
   - **Build**: sending (➤ or Enter) sends it to be built tonight; Ctrl+Enter or Ctrl+➤ runs it now, and ⚡ on a
     waiting card does the same. A message is optional: what was planned is enough.
-- **Open**: Claude has answered, or a build needs my decision. It stays until I send it to be built.
+- **Open**: Claude has answered, or a build needs my decision. It stays until I send it to be built, or close it
+  with ✕ (nothing to build).
 - A finished change closes itself: its review point (if any) is on the review list, which is where I check it worked.
   Something only I can do (unlock the phone, export a file) is a reply like any other, with attachments.
 - Failing isn't a state. Claude keeps working until it's done; it asks only when a real decision is needed.
-- ✕ on a waiting card throws it away. Closed threads disappear; closing doesn't affect review points (§8).
+- ✕ at the top of any card (open or waiting) closes it. Closed threads disappear; closing doesn't affect review points (§8).
 
 ## 5. Sorting
 

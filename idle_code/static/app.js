@@ -48,7 +48,7 @@ function card(t, project) {
       <span class="title">${esc(title)}</span>
       ${t.state === "building" || answering ? `<span class="chip building">Running</span>` : ""}
       ${!open && !t.now && t.state !== "building" ? `<button class="icon" data-now="${t.id}" title="Run now">⚡</button>` : ""}
-      ${!open && t.state !== "building" ? `<button class="icon" data-close="${t.id}" title="Throw away">✕</button>` : ""}
+      ${t.state !== "building" && !answering ? `<button class="icon" data-close="${t.id}" title="Close">✕</button>` : ""}
     </div>`;
   // Open cards look the same in both modes: the chat, and a message box with the Plan / Build switch by the send arrow.
   // Plan: answered straight away, read-only. Build: sent to be built (Enter or ➤: tonight, Ctrl: now), text optional.
