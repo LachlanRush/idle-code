@@ -43,6 +43,7 @@ class Config:
     five_hour_max: float
     reading_max_age_s: int
     models: dict[str, str]
+    effort: dict[str, str]                      # per run kind: low | medium | high | xhigh | max (--effort)
     container: dict
     projects: dict[str, Project]
 
@@ -67,5 +68,5 @@ def load(path: Path | None = None) -> Config:
         night_start=s["night_start"], night_end=s["night_end"],
         daily_share=b["daily_share"], buffer=b["buffer"], five_hour_max=b["five_hour_max"],
         reading_max_age_s=b.get("reading_max_age_s", 300),
-        models=raw["models"], container=raw["container"], projects=projects,
+        models=raw["models"], effort=raw.get("effort", {}), container=raw["container"], projects=projects,
     )

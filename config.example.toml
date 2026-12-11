@@ -22,6 +22,11 @@ build = "opus"
 ask = "opus"                         # ask mode: answered straight away, read-only
 probe = "haiku"
 
+[effort]                             # Claude Code's --effort for each kind of run; left out = the CLI's default
+triage = "high"
+build = "high"
+ask = "high"
+
 [container]
 base_image = "idle-code/base:latest"
 memory = "16g"

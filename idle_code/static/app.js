@@ -1,8 +1,26 @@
-// idle code: a tab per project, each with its pending and answered tickets; the review list.
-// Sending: Enter = tonight, Ctrl+Enter = now, Shift+Enter = new line.
+// idle code: three panes. Open tickets (Claude is waiting on me) on the left, the selected chat in the middle,
+// Queued tickets (waiting to build, or running) on the right. A new ticket sits in Open while it's sorted. The address says what's open: #/project[/id|/new].
+// Sending: Enter sends (Build: for tonight), Ctrl+Enter = now, Shift+Enter = new line.
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
-let board = null, tab = localStorage.getItem("tab");
+const icon = (d, box = 20) => `<svg viewBox="0 0 ${box} ${box}"><path d="${d}"/></svg>`;
+const I = {
+  send: icon("M10 16V4M5 9l5-5 5 5"),
+  clip: icon("M15.5 9.5l-5.8 5.8a3.5 3.5 0 01-5-5l6.4-6.4a2.3 2.3 0 013.3 3.3l-6.3 6.3a1.2 1.2 0 01-1.7-1.7l5.7-5.7"),
+  x: icon("M5.5 5.5l9 9M14.5 5.5l-9 9"),
+  bolt: icon("M11 2.5L4.5 11H10l-1 6.5L15.5 9H10z"),
+  back: icon("M12.5 4.5L7 10l5.5 5.5"),
+  left: icon("M12 5l-5 5 5 5"),
+  right: icon("M8 5l5 5-5 5"),
+  check: icon("M4.5 10.5l3.5 3.5 7.5-8"),
+  file: icon("M11 3H6.5A1.5 1.5 0 005 4.5v11A1.5 1.5 0 006.5 17h7a1.5 1.5 0 001.5-1.5V7zM11 3v4h4"),
+  moon: icon("M16 12.3A6.5 6.5 0 017.7 4 6.5 6.5 0 1016 12.3z"),
+};
+
+let board = null;
+let toBottom = false;       // after I send something: show the end of the chat, where it went
+const drafts = {};          // message box text, by thread id or "new:<project>"
+let seenOpen = new Set(), seenQueued = new Set();   // ids per column at the last render: one that changes column slides in
 
 async function api(path, opts = {}) {
   const r = await fetch(path, opts);
@@ -12,19 +30,12 @@ async function api(path, opts = {}) {
 const post = (path, body) => api(path, body instanceof FormData ? {method: "POST", body}
   : {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body ?? {})});
 
-function pct(x) { return x == null ? "?" : `${Math.round(x * 100)}%`; }
-
-function usageLine(b) {
-  const u = b.usage, s = b.status, parts = [];
-  if (u.reading) {
-    parts.push(`Today ${pct(u.used_today)} of ${pct(u.daily_share)} · 5-hour ${pct(u.reading.five_hour)}`);
-    parts.push(u.night ? "night: running tickets" : `tonight from ${u.night_start}`);
-  }
-  if (s.build && s.build !== "idle") parts.push(s.build.replace("building", "running"));
-  else if (s.gate && !s.gate.startsWith("ok")) parts.push(s.gate);
-  if (s.chat && s.chat !== "idle") parts.push(s.chat);
-  return parts.join(" · ");
+// ---------- where we are ----------
+function where() {
+  const [, slug, rest] = location.hash.match(/^#\/([^/]+)(?:\/(.+))?/) || [];
+  return {slug: slug && decodeURIComponent(slug), sel: rest && rest !== "new" ? +rest : null, chat: !!rest};
 }
+function go(slug, rest) { location.hash = `#/${encodeURIComponent(slug)}${rest != null ? "/" + rest : ""}`; }
 
 // Claude writes light markdown: **bold**, `code`, [text](url), bare links, "## " headings. Escaped first, so no HTML gets through.
 function md(text) {
@@ -35,174 +46,325 @@ function md(text) {
     .replace(/`([^`\n]+)`/g, "<code>$1</code>")
     .replace(/^#{1,4} (.+)$/gm, "<b>$1</b>");
 }
+// Claude's replies as blocks, like Claude's own chat: paragraphs, bullet and numbered lists, headings, code blocks.
+function blocks(text) {
+  const out = [];
+  let list = null, para = [], code = null;
+  const flushPara = () => { if (para.length) out.push(`<p>${para.map(md).join("<br>")}</p>`); para = []; };
+  const closeList = () => { if (list) out.push(`</${list}>`); list = null; };
+  for (const raw of String(text ?? "").split("\n")) {
+    const line = raw.trimEnd();
+    if (code != null) {
+      if (/^\s*```/.test(line)) { out.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`); code = null; } else code.push(raw);
+      continue;
+    }
+    if (/^\s*```/.test(line)) { flushPara(); closeList(); code = []; continue; }
+    const item = line.match(/^\s*(?:[-*•]|(\d+)[.)]) (.*)$/);
+    if (item) {
+      flushPara();
+      const kind = item[1] ? "ol" : "ul";
+      if (list !== kind) { closeList(); out.push(`<${kind}>`); list = kind; }
+      out.push(`<li>${md(item[2])}</li>`);
+      continue;
+    }
+    closeList();
+    if (!line.trim()) { flushPara(); continue; }
+    const h = line.match(/^#{1,4} (.+)$/);
+    if (h) { flushPara(); out.push(`<p class="h">${md(h[1])}</p>`); continue; }
+    para.push(line);
+  }
+  if (code != null) out.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`);
+  flushPara(); closeList();
+  return out.join("");
+}
 
+// The same text as one plain line, for the lists.
+const plain = (text) => String(text ?? "").replace(/^\s*(?:[-*•]|\d+[.)]) /gm, "").replace(/\[([^\]\n]+)\]\([^)]+\)/g, "$1").replace(/[*`#>]/g, "").replace(/\s+/g, " ").trim();
 
-// A card: the title (main idea, ≤5 words), what I'm asking now, and Claude's latest reply. Nothing else.
-// Open cards have an Ask / Build switch: Ask answers straight away; Build sends for tonight (Ctrl+Enter: now).
-function card(t, project) {
-  const open = t.state === "waiting" || t.state === "discussing", answering = t.state === "discussing";
-  const ms = t.messages, reply = [...ms].reverse().find((m) => m.author === "claude");
-  const mine = ms.filter((m) => m.author === "me").map((m) => m.text).pop() || "";
-  const title = t.title || "New ticket", ask = t.ask || mine, asking = t.mode === "ask";
-  const head = `<div class="top">
-      <span class="title">${esc(title)}</span>
-      ${t.state === "building" || answering ? `<span class="chip building">Running</span>` : ""}
-      ${!open && !t.now && t.state !== "building" ? `<button class="icon" data-now="${t.id}" title="Run now">⚡</button>` : ""}
-      ${t.state !== "building" && !answering ? `<button class="icon" data-close="${t.id}" title="Close">✕</button>` : ""}
+// Until it's named (by sorting, or a Plan chat's first answer): my own first words.
+const titleOf = (t) => t.title || plain(t.messages.find((m) => m.author === "me")?.text).split(" ").slice(0, 6).join(" ") || "New ticket";
+const isOpen = (t) => t.state === "waiting" || t.state === "discussing";
+const lastBy = (t, who) => [...t.messages].reverse().find((m) => m.author === who);
+function findThread(p, id) { return p && id != null ? [...p.answered, ...p.pending].find((t) => t.id === id) : null; }
+
+// ---------- the lists ----------
+// One look for both columns: the title, then one or two lines. Open: what Claude is asking. Queued: what I asked.
+function item(t, sel, arrived) {
+  const open = isOpen(t);
+  const sub = open ? plain(lastBy(t, "claude")?.text) || t.ask : t.ask || plain(lastBy(t, "me")?.text);
+  const subLine = t.title || lastBy(t, "claude") ? sub : "";   // untitled, unanswered: the title is already my words
+  const status = t.state === "building" ? "Running" : t.state === "discussing" ? "Thinking" : t.state === "triage" ? (t.title ? "Checking" : "Reading") : "";
+  const canNow = !open && !t.now && t.state === "queued";
+  const canClose = t.state !== "building" && t.state !== "discussing";
+  return `<div class="item ${t.id === sel ? "on" : ""} ${arrived ? "arrived" : ""} ${canNow || canClose ? "has-acts" : ""}" data-open="${t.id}" role="button" tabindex="0">
+      <div class="item-title"><span class="t">${esc(titleOf(t))}</span>
+        ${status ? `<span class="status"><span class="pulse"></span>${status}</span>` : ""}</div>
+      ${subLine ? `<div class="item-sub">${esc(subLine)}</div>` : ""}
+      ${canNow || canClose ? `<div class="acts">
+        ${canNow ? `<button class="act" data-now="${t.id}" title="Run now">${I.bolt}</button>` : ""}
+        ${canClose ? `<button class="act" data-close="${t.id}" title="Close">${I.x}</button>` : ""}</div>` : ""}
     </div>`;
-  // Open cards look the same in both modes: the chat, and a message box with the Plan / Build switch by the send arrow.
-  // Plan: answered straight away, read-only. Build: sent to be built (Enter or ➤: tonight, Ctrl: now), text optional.
-  const body = !open ? "" : chat(t, answering ? `<div class="reply thinking">Thinking…</div>` : "");
-  const form = !open ? "" : `
-    <form class="send" data-thread="${t.id}" data-key="t${t.id}" data-mode="${asking ? "ask" : "build"}">
-      <textarea name="text" rows="1" placeholder="${asking ? "Message · Enter to send" : "Optional message · builds tonight (Ctrl: now)"}"></textarea>
-      <div class="row"><label class="file">📎<input type="file" name="files" multiple></label><span class="files"></span>
-        <span class="switch" data-id="${t.id}"><button type="button" class="${asking ? "on" : ""}" data-mode="ask">Plan</button><button type="button" class="${asking ? "" : "on"}" data-mode="build">Build</button></span>
-        <button type="button" class="send-btn" title="${asking ? "Send" : "Send to build (Ctrl: now)"}">➤</button></div>
-    </form>`;
-  const askLine = ask && !open ? `<div class="ask">${esc(ask)}</div>` : "";
-  return `<div class="card ${t.state}">${head}${askLine}${body}${form}</div>`;
 }
 
-// The chat: my messages in bubbles on the right, Claude's replies as plain text, newest at the bottom.
-const chatScroll = {};   // thread id → distance from the bottom, kept across refreshes
-function chat(t, tail) {
-  const items = t.messages.map((m) => m.author === "me" ? `<div class="bubble me"><div class="body">${md(m.text)}</div></div>`
-    : m.author === "claude" ? `<div class="bubble claude"><div class="body">${md(m.text)}</div></div>`
-    : `<div class="bubble idle">${esc(m.text)}</div>`).join("");
-  return `<div class="chat" data-id="${t.id}">${items}${tail}</div>`;
-}
-function placeChats() {
-  document.querySelectorAll(".chat").forEach((c) => { c.scrollTop = c.scrollHeight - c.clientHeight - (chatScroll[c.dataset.id] || 0); });
-}
-document.addEventListener("scroll", (e) => {
-  const c = e.target;
-  if (c.classList?.contains("chat")) chatScroll[c.dataset.id] = c.scrollHeight - c.clientHeight - c.scrollTop;
-}, true);
-
-function saveForms() {
-  const s = {drafts: {}, focus: null};
-  document.querySelectorAll("form[data-key] textarea").forEach((ta) => {
-    const k = ta.closest("form").dataset.key;
-    s.drafts[k] = ta.value;
-    if (ta === document.activeElement) s.focus = [k, ta.selectionStart, ta.selectionEnd];
-  });
-  return s;
-}
-function restoreForms(s) {
-  document.querySelectorAll("form[data-key] textarea").forEach((ta) => {
-    const k = ta.closest("form").dataset.key;
-    if (s.drafts[k]) { ta.value = s.drafts[k]; grow(ta); }
-    if (s.focus && s.focus[0] === k) { ta.focus(); ta.setSelectionRange(s.focus[1], s.focus[2]); }
-  });
+// ---------- the chat ----------
+function message(m, slug, fresh) {
+  if (m.author === "me" || m.author === "claude") {
+    const files = m.attachments?.length ? `<div class="files-out">${m.attachments.map((a) =>
+      `<a class="file-chip" href="/attachments/${encodeURIComponent(slug)}/${a.split("/").map(encodeURIComponent).join("/")}" target="_blank">${I.file}${esc(a.split("/").pop())}</a>`).join("")}</div>` : "";
+    // Replies are written to be as short as they can be, so all of it shows. (Older ones kept extra details apart.)
+    const text = m.details ? `${m.text}\n\n${m.details}` : m.text;
+    const body = m.author === "claude" ? `<div class="prose">${blocks(text)}</div>` : `<div class="body">${md(text)}</div>`;
+    return `<div class="msg ${m.author} ${fresh ? "fresh" : ""}">${body}${files}</div>`;
+  }
+  return `<div class="msg idle">${esc(m.text)}</div>`;
 }
 
+function renderThread(p, t) {
+  const center = $(".center"), msgs = $("#messages");
+  center.classList.toggle("welcome", !t);
+  $("#greeting").hidden = !!t;
+  if (!t) {
+    $("#thread-head").innerHTML = `<button class="icon-btn back" data-back title="Back">${I.back}</button>
+      <div class="titles"><h2>New ticket</h2><div class="sub">${esc(p.slug)}</div></div>`;
+    $("#greeting").innerHTML = `<span class="mark">✳</span>What's next for ${esc(p.slug)}?`;
+    msgs.innerHTML = ""; msgs.dataset.sig = "";
+    return renderDock(p, null);
+  }
+  // Phone only: a back arrow and the title. On a wide screen the selected item in its column says it all.
+  $("#thread-head").innerHTML = `<button class="icon-btn back" data-back title="Back">${I.back}</button>
+    <div class="titles"><h2>${esc(titleOf(t))}</h2></div>`;
+
+  // Only redraw the chat when it changed, so scrolling and selecting text aren't disturbed by the refresh.
+  const last = t.messages[t.messages.length - 1];
+  const sig = [t.id, t.state, t.messages.length, last?.id].join(":");
+  let scroll = false;
+  if (msgs.dataset.sig !== sig) {
+    const [prevId, , , prevLast] = (msgs.dataset.sig || "").split(":");
+    const sameThread = prevId === String(t.id);
+    const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 60;
+    const tail = t.state === "discussing" ? `<div class="thinking"><span class="spark">✳</span>Thinking…</div>`
+      : t.state === "triage" ? `<div class="thinking"><span class="spark">✳</span>${t.title ? "Checking there's enough to build…" : "Reading it…"}</div>` : "";
+    msgs.innerHTML = `<div class="messages-inner">${t.messages.map((m) => message(m, p.slug, sameThread && m.id > +prevLast)).join("")}${tail}</div>`;
+    msgs.dataset.sig = sig;
+    scroll = !sameThread || atBottom || toBottom;
+  }
+  renderDock(p, t);
+  if (scroll) msgs.scrollTop = msgs.scrollHeight;   // after the message box settles, which can change the chat's height
+}
+
+// The bottom of the chat: the message box, for every ticket. A waiting one also says when it runs.
+// The box is built once per ticket and kept, so a ticket moving between columns never loses what I'm typing.
+function renderDock(p, t) {
+  const dock = $("#dock");
+  const key = `${p.slug}:${t ? t.id : "new"}`, dk = t ? t.id : `new:${p.slug}`;
+  if (dock.dataset.key !== key) {
+    dock.dataset.key = key;
+    dock.innerHTML = `<div class="dock-status"></div>
+      <form class="composer" data-draft="${esc(dk)}">
+        <div class="picked"></div>
+        <textarea name="text" rows="1"></textarea>
+        <div class="bar">
+          <label class="tool" title="Attach files">${I.clip}<input type="file" name="files" multiple></label>
+          <span class="spacer"></span>
+          ${t ? `<div class="seg"><button type="button" data-mode="ask">Plan</button><button type="button" data-mode="build">Build</button></div>` : ""}
+          <button type="submit" class="send" title="Send">${I.send}</button>
+        </div>
+      </form>`;
+    const ta = $("textarea", dock);
+    ta.value = drafts[dk] || "";
+    grow(ta);
+    if (matchMedia("(min-width: 761px)").matches) ta.focus();
+  }
+  syncDock(t);
+}
+
+// Plan or Build. Open tickets keep theirs on the server. A waiting ticket is Build until I pick Plan here; sending then
+// takes it off the queue and back to Open (with a message: answered straight away).
+const planPick = new Set();   // waiting tickets I've switched to Plan, not yet sent
+function modeOf(t) {
+  if (!t) return "new";
+  if (isOpen(t)) return t.mode === "ask" ? "ask" : "build";
+  return planPick.has(t.id) && t.state === "queued" ? "ask" : "build";
+}
+
+// Mode-dependent bits of the message box, updated in place so typing is never interrupted.
+function syncDock(t) {
+  const dock = $("#dock"), form = $("form", dock);
+  if (!form) return;
+  // A new ticket has no switch: sorting decides if it's a chat or a clear instruction. Nor does one being sorted.
+  const sorting = t?.state === "triage", waiting = t && !isOpen(t) && !sorting;
+  const mode = modeOf(t), text = $("textarea", form).value.trim();
+  form.dataset.mode = mode;
+  form.dataset.waiting = waiting ? "1" : "";
+  const seg = $(".seg", form);
+  if (seg) {
+    seg.hidden = sorting;
+    seg.classList.toggle("build", mode === "build");
+    seg.querySelectorAll("button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
+    const fixed = waiting && t.state !== "queued";            // running: it can't go back yet
+    $("[data-mode=ask]", seg).disabled = fixed;
+    $("[data-mode=ask]", seg).title = fixed ? "Running: back to Plan once it's done" : "";
+  }
+  $("textarea", form).placeholder = t ? "Reply…" : "Describe a ticket…";
+  const send = $(".send", form);
+  send.disabled = !text && (!t || sorting || (mode === "ask" && !waiting) || (mode === "build" && waiting));
+  send.title = mode === "ask" && waiting ? "Back to Plan" : mode === "build" ? "Build (Ctrl: now)" : "Send";
+  const status = $(".dock-status", dock);
+  status.innerHTML = !waiting ? "" : t.state === "building" ? `<span class="spark">✳</span>Working on it`
+    : t.now ? `${I.bolt}Runs next`
+    : `${I.moon}Builds tonight<button class="link" data-now="${t.id}">Run now</button>`;
+}
+
+// ---------- the page ----------
 async function loadBoard() {
   try { board = await api("/api/board"); } catch (e) { $("#usage").textContent = "Can't reach idle-code: " + e.message; return; }
-  $("#usage").textContent = usageLine(board);
+  $("#usage").textContent = "";
   const reviews = board.projects.reduce((n, p) => n + p.review, 0);
-  $("#review-btn").innerHTML = "Review" + (reviews ? `<span class="badge">${reviews}</span>` : "");
+  $("#review-btn").innerHTML = "Review" + (reviews ? ` <span class="badge">${reviews}</span>` : "");
+  $("#review-btn").disabled = !reviews;      // nothing to check: greyed out
   render();
 }
 
 function render() {
+  if (!board) return;
   const slugs = board.projects.map((p) => p.slug);
-  if (!slugs.includes(tab)) tab = slugs[0];
-  const i = slugs.indexOf(tab), p = board.projects[i];
-  $("#tabs").innerHTML = board.projects.map((q) => `<button class="tab ${q.slug === tab ? "on" : ""}" data-tab="${esc(q.slug)}">
-      ${esc(q.slug)}${q.answered.length ? `<span class="badge">${q.answered.length}</span>` : ""}</button>`).join("")
-    + (slugs.length > 1 ? `<span class="spacer"></span>
-      <button class="ghost move" data-dir="-1" ${i ? "" : "disabled"} title="Higher priority">‹</button>
-      <button class="ghost move" data-dir="1" ${i < slugs.length - 1 ? "" : "disabled"} title="Lower priority">›</button>` : "");
-  if (!p) { $("#board").innerHTML = `<div class="empty">No projects</div>`; return; }
-  const saved = saveForms();
-  $("#board").innerHTML = `
-    <form class="send new" data-key="new:${esc(p.slug)}">
-      <textarea name="text" rows="2" placeholder="New ticket for ${esc(p.slug)} · Enter: tonight · Ctrl+Enter: now"></textarea>
-      <div class="row"><label class="file">📎<input type="file" name="files" multiple></label><span class="files"></span></div>
-    </form>
-    <div class="cols">
-      <section class="col"><h2>Open <span class="count">${p.answered.length || ""}</span></h2>
-        ${p.answered.map((t) => card(t, p.slug)).join("") || `<div class="empty">Nothing open</div>`}</section>
-      <section class="col"><h2>Waiting <span class="count">${p.pending.length || ""}</span></h2>
-        ${p.pending.map((t) => card(t, p.slug)).join("") || `<div class="empty">Nothing waiting</div>`}</section>
-    </div>`;
-  restoreForms(saved);
-  placeChats();
-}
-
-function grow(ta) { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight + 2, 300) + "px"; }
-
-async function send(form, now) {
-  const fd = new FormData(form), ta = $("textarea", form);
-  if (!String(fd.get("text")).trim()) {
-    // Build mode needs no text: the plan so far is enough. Plan mode needs something to answer.
-    if (form.dataset.thread && form.dataset.mode === "build") {
-      await post(`/api/threads/${form.dataset.thread}/build`, {now: !!now});
-      return loadBoard();
-    }
-    return;
+  let {slug, sel, chat} = where();
+  if (!slugs.includes(slug)) {
+    slug = slugs.includes(localStorage.getItem("tab")) ? localStorage.getItem("tab") : slugs[0];
+    if (slug) history.replaceState(null, "", `#/${encodeURIComponent(slug)}`);
+    sel = null; chat = false;
   }
-  if (now) fd.append("now", "true");
-  ta.disabled = true;
-  try {
-    if (form.dataset.thread) { await post(`/api/threads/${form.dataset.thread}/messages`, fd); delete chatScroll[form.dataset.thread]; }
-    else { fd.append("project", tab); await post("/api/tickets", fd); }
-    form.reset(); ta.style.height = ""; $(".files", form).textContent = "";
-    ta.disabled = false; ta.blur();
-    await loadBoard();
-  } catch (err) { ta.disabled = false; alert("Couldn't send: " + err.message); }
+  localStorage.setItem("tab", slug);
+  const i = slugs.indexOf(slug), p = board.projects[i];
+  $("#projects").innerHTML = board.projects.map((q) => `<button class="proj ${q.slug === slug ? "on" : ""}" data-tab="${esc(q.slug)}">
+      ${esc(q.slug)}${q.answered.length ? `<span class="badge">${q.answered.length}</span>` : ""}</button>`).join("")
+    + (slugs.length > 1 ? `<button class="move" data-dir="-1" ${i ? "" : "disabled"} title="Higher priority">${I.left}</button>
+      <button class="move" data-dir="1" ${i < slugs.length - 1 ? "" : "disabled"} title="Lower priority">${I.right}</button>` : "");
+  if (!p) { $("#open-list").innerHTML = `<div class="empty-list">No projects</div>`; return; }
+
+  const t = findThread(p, sel);
+  if (sel != null && !t) { go(slug); return; }   // closed or finished: back to a new ticket
+  $("#layout").classList.toggle("chat", chat);
+  $("#new-btn").classList.toggle("on", !t);
+
+  $("#open-count").textContent = p.answered.length || "";
+  $("#wait-count").textContent = p.pending.length || "";
+  $("#open-list").innerHTML = p.answered.map((x) => item(x, sel, seenQueued.has(x.id))).join("") || `<div class="empty-list">Nothing needs you</div>`;
+  $("#wait-list").innerHTML = p.pending.map((x) => item(x, sel, seenOpen.has(x.id))).join("") || `<div class="empty-list">Nothing queued</div>`;
+  seenOpen = new Set(p.answered.map((x) => x.id));
+  seenQueued = new Set(p.pending.map((x) => x.id));
+
+  renderThread(p, t);
 }
 
+function grow(ta) { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 280) + "px"; }
+
+async function send(now) {
+  const form = $("#dock form");
+  if (!form || form.dataset.busy) return;
+  const {slug, sel} = where(), ta = $("textarea", form), mode = form.dataset.mode, text = ta.value.trim();
+  const waiting = !!form.dataset.waiting;
+  if ($(".send", form).disabled) return;
+  const fd = new FormData(form);
+  if (now) fd.append("now", "true");
+  form.dataset.busy = "1"; ta.disabled = true;
+  try {
+    if (sel == null) {
+      fd.append("project", slug);
+      const {id} = await post("/api/tickets", fd);
+      delete drafts[`new:${slug}`];
+      form.reset(); ta.value = "";
+      await loadBoard();
+      return go(slug, id);                // the new ticket opens, like a new chat
+    } else {
+      if (waiting && mode === "ask") { await post(`/api/threads/${sel}/plan`); planPick.delete(sel); }   // back to Open
+      if (text) await post(`/api/threads/${sel}/messages`, fd);
+      else if (!waiting && mode === "build") await post(`/api/threads/${sel}/build`, {now: !!now});   // the plan so far is enough
+      delete drafts[sel];
+      form.reset(); ta.value = ""; grow(ta); $(".picked", form).innerHTML = "";
+    }
+    toBottom = true;
+    await loadBoard();
+  } catch (err) { alert("Couldn't send: " + err.message); }
+  finally { toBottom = false; delete form.dataset.busy; ta.disabled = false; syncDock(findThread(board?.projects.find((p) => p.slug === slug), sel)); }
+}
+
+// ---------- review ----------
 async function loadReview() {
   const d = await api("/api/review");
   const slugs = Object.keys(d.projects);
   $("#r-list").innerHTML = slugs.length ? slugs.map((slug) => `
     <div>
-      <h3><span>${esc(slug)}</span></h3>
+      <h3>${esc(slug)}</h3>
       ${d.projects[slug].map((p) => `<div class="point" data-id="${p.id}">
         <div class="line"><div class="text">${esc(p.point)}<div class="sub">${esc(p.title)}</div></div>
-          <button class="tick" title="Works">✓</button><button class="ghost no" title="Not right">✗</button></div>
-        <form hidden><input type="text" placeholder="What isn't right?"><button>Send</button></form></div>`).join("")}
+          <button class="tick" title="Works">${I.check}</button><button class="no" title="Not right">${I.x}</button></div>
+        <form hidden><input type="text" placeholder="What isn't right?"><button class="btn primary">Send</button></form></div>`).join("")}
     </div>`).join("") : `<div class="empty">Nothing to check</div>`;
 }
 
+// ---------- events ----------
 document.addEventListener("keydown", (e) => {
   const ta = e.target;
-  if (ta.tagName !== "TEXTAREA" || e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+  if (ta.tagName !== "TEXTAREA" || !ta.closest("#dock") || e.key !== "Enter" || e.shiftKey || e.isComposing) return;
   e.preventDefault();
-  send(ta.closest("form"), e.ctrlKey || e.metaKey);
+  send(e.ctrlKey || e.metaKey);
 });
-document.addEventListener("input", (e) => { if (e.target.tagName === "TEXTAREA") grow(e.target); });
+document.addEventListener("input", (e) => {
+  const ta = e.target;
+  if (ta.tagName !== "TEXTAREA" || !ta.closest("#dock")) return;
+  drafts[ta.closest("form").dataset.draft] = ta.value;
+  grow(ta);
+  const {sel} = where(), p = board?.projects.find((q) => q.slug === where().slug);
+  syncDock(findThread(p, sel));
+});
 
 document.addEventListener("click", async (e) => {
   const el = (s) => e.target.closest(s);
-  if (el("[data-tab]")) { tab = el("[data-tab]").dataset.tab; localStorage.setItem("tab", tab); return render(); }
+  const {slug} = where();
+  if (el("[data-tab]")) return go(el("[data-tab]").dataset.tab);
   if (el(".move")) {
-    const slugs = board.projects.map((p) => p.slug), i = slugs.indexOf(tab), j = i + +el(".move").dataset.dir;
+    const slugs = board.projects.map((p) => p.slug), i = slugs.indexOf(slug), j = i + +el(".move").dataset.dir;
     [slugs[i], slugs[j]] = [slugs[j], slugs[i]];
     await post("/api/projects/order", {slugs});
     return loadBoard();
   }
   if (el("[data-now]")) { await post(`/api/threads/${el("[data-now]").dataset.now}/now`); return loadBoard(); }
-  if (el("button[data-close]")) { await post(`/api/threads/${el("button[data-close]").dataset.close}/close`); return loadBoard(); }
-  if (el(".switch [data-mode]")) {
-    const sw = el(".switch"), mode = el("[data-mode]").dataset.mode;
-    board.projects.forEach((p) => p.answered.forEach((t) => { if (t.id === +sw.dataset.id) t.mode = mode; }));
-    render();
-    return post(`/api/threads/${sw.dataset.id}/mode`, {mode});
+  if (el("[data-close]")) {
+    const id = +el("[data-close]").dataset.close;
+    await post(`/api/threads/${id}/close`);
+    if (where().sel === id) go(slug);
+    return loadBoard();
   }
-  if (el(".send-btn")) return send(el("form"), e.ctrlKey || e.metaKey);
+  if (el("[data-open]")) return go(slug, el("[data-open]").dataset.open);
+  if (el("#new-btn")) return go(slug, "new");
+  if (el("[data-back]")) return go(slug);
+  if (el(".seg [data-mode]")) {
+    const id = where().sel, mode = el("[data-mode]").dataset.mode;
+    const t = findThread(board.projects.find((p) => p.slug === slug), id);
+    if (!t) return;
+    if (!isOpen(t)) { mode === "ask" ? planPick.add(id) : planPick.delete(id); syncDock(t); return $("#dock textarea")?.focus(); }
+    if (t.mode === mode) return;
+    t.mode = mode;
+    syncDock(t);
+    $("#dock textarea")?.focus();
+    return post(`/api/threads/${id}/mode`, {mode});
+  }
+  if (el(".send")) { e.preventDefault(); return send(e.ctrlKey || e.metaKey); }
   if (el("#review-btn")) { $("#review").hidden = false; return loadReview(); }
   // Done: close the list; ticked and backend work moves to main and is released in the background.
-  if (el("#review-done")) { $("#review").hidden = true; post("/api/review/done").catch(() => {}); return loadBoard(); }
+  if (el("#review-done") || e.target.id === "review") { $("#review").hidden = true; post("/api/review/done").catch(() => {}); return loadBoard(); }
   const pt = el(".point");
   if (pt && el(".tick")) { await post(`/api/review/${pt.dataset.id}/tick`); return loadReview(); }
   if (pt && el(".no")) { const f = $("form", pt); f.hidden = false; $("input", f).focus(); return; }
 });
+document.addEventListener("keydown", (e) => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[data-open]")) { e.preventDefault(); e.target.click(); }
+});
 
 document.addEventListener("submit", async (e) => {
   e.preventDefault();
+  if (e.target.closest("#dock")) return send(false);
   const pt = e.target.closest(".point");
   if (!pt) return;
   const text = $("input", e.target).value.trim();
@@ -212,15 +374,18 @@ document.addEventListener("submit", async (e) => {
 });
 
 document.addEventListener("change", (e) => {
-  if (e.target.type === "file") $(".files", e.target.closest("form")).textContent = [...e.target.files].map((f) => f.name).join(", ");
+  if (e.target.type !== "file") return;
+  const picked = $(".picked", e.target.closest("form"));
+  if (picked) picked.innerHTML = [...e.target.files].map((f) => `<span class="file-chip">${I.file}${esc(f.name)}</span>`).join("");
 });
 
+addEventListener("hashchange", render);
 loadBoard();
-// Every 10 s; every 2 s while something is being answered, so ask mode feels like a chat.
+// Every 10 s; every 2 s while something is being answered or sorted, so Plan mode feels like a chat.
 let lastPoll = 0;
 setInterval(() => {
-  const busy = board?.projects.some((p) => p.answered.some((t) => t.state === "discussing") || p.pending.some((t) => t.state === "triage"));
-  if (document.hidden || document.activeElement?.matches?.("textarea, input") || Date.now() - lastPoll < (busy ? 2000 : 10000)) return;
+  const busy = board?.projects.some((p) => p.answered.some((t) => t.state === "discussing" || t.state === "triage"));
+  if (document.hidden || Date.now() - lastPoll < (busy ? 2000 : 10000)) return;
   lastPoll = Date.now();
   loadBoard();
 }, 1000);

@@ -49,8 +49,8 @@ Out (unless I ask):
 
 ```
 New → Sorting ─┬→ ask:   Answering (straight away) → Open ⇄ Answering …  Resolve → Closed
-               └→ build: Waiting (tonight, or now) → Running → Closed (done) or Open (it needs my decision)
-Open, Build button → Waiting
+               └→ build: Queued (tonight, or now) → Running → Closed (done) or Open (it needs my decision)
+Open, Build button → Queued
 ```
 
 - Every thread has a **mode**, switched with **Plan / Build** next to the send arrow on open cards. Open cards look
@@ -236,15 +236,31 @@ The idle-code page is reachable only over Tailscale.
 
 ## 12. Page
 
-- A tab per project, in my priority order (‹ › moves the current tab). The tab shows how many tickets are answered.
-- In a tab: a new-ticket box with attachments, then two columns: **Open** (left) and **Waiting** (right). A card
-  shows a **title** (the main idea, at most 5 words, set by sorting), the **ask** (what I'm asking now, one line: my
-  words when I reply, summed up by the next run), and on open cards Claude's latest reply under a divider.
-- Sending: in Plan mode **Enter** sends and it's answered straight away; in Build mode **Enter** = tonight,
-  **Ctrl+Enter** = now. **Shift+Enter** = new line. Waiting cards show only "Running" when one is running, and have ⚡ (run now; gone once it will run now) and ✕
-  (throw away); open cards have the chat, a message box, the Plan / Build switch and ➤.
-- The review list (§8).
-- A small usage line: today's weekly-share use, 5-hour use, and what's running.
+Three panes, like a chat app. The address says what's open (`#/project/id`), so the phone's back button works.
+
+- Top bar: a tab per project, in my priority order (‹ › moves the current one; the tab shows how many are open), and
+  Review (greyed out when there's nothing to check). No usage line, no keyboard hints, no header over the chat.
+- **Open** (left): tickets waiting on me. Each shows its **title** (the main idea, at most 5 words, set by sorting) and
+  the first lines of what Claude is asking. **+ New** opens an empty chat: "What's next for <project>?", with no Plan / Build
+  switch: sorting decides. While it's sorted the new ticket sits in Open ("Reading it…"). A question, an idea or
+  anything loose becomes a Plan chat, answered straight away; only a clear instruction I could leave overnight (enough to
+  build without asking me anything) moves to Queued. When unsure, sorting picks Plan.
+- **Chat** (middle): the selected ticket. My messages in bubbles, Claude's replies as plain text, shown in full (they're
+  written as short as they can be, so nothing is tucked away). Under it the message box ("Reply…" in either mode), with
+  📎, the **Plan / Build** switch and ➤. Plan: answered straight away, read-only. Build: sent to be built, text
+  optional. Every time something is submitted for build (Build here, a review comment, a new ticket) the sorting model
+  checks once that there's enough to build it without asking me anything: yes, it moves to Queued and stays selected
+  there; no, it stays in Open in Plan, with what it still needs from me. A queued ticket isn't checked again. **Enter** sends (Build: tonight), **Ctrl+Enter** = now,
+  **Shift+Enter** = new line.
+- **Queued** (right): tickets waiting to build or running, in the same look as Open, with ⚡ (run now;
+  gone once it will run now) and ✕ (throw away). Selected, its chat stays usable: a line above the message box says
+  when it runs ("Builds tonight · Run now", "Runs next", "Working on it"). Build + send adds to it (for the run that
+  follows, if one is running). Plan + send takes it off the queue and back to Open: with words, or if Claude never answered
+  my last message, answered straight away; otherwise it just waits there for me. Not while it's running. A build that was cut off has its work
+  parked until it's built again.
+- Phone: the two lists stacked; tapping one opens its chat full screen with a back arrow.
+- Dark or light follows the system.
+- The review list (§8), as a dialog.
 
 ## 13. Experiments before building
 

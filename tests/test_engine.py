@@ -78,6 +78,9 @@ def test_question_from_build_waits_then_answer_continues(setup):
     assert not (repo / "half.txt").exists()                # stashed out of the way of other builds
 
     e.add_message(tid, "green", now=True)
+    assert db.thread(tid)["state"] == "triage"                # submitted for build: checked first
+    script.append({"kind": "triage", "data": {"kind": "build"}})
+    e.chat_step()
     assert db.thread(tid)["state"] == "queued" and db.thread(tid)["now"] == 1
     script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = green\n"),
                    "data": {"reply": "Green", "review_point": None}})
@@ -152,6 +155,8 @@ def test_enter_waits_for_tonight_and_ctrl_enter_runs_now(setup, monkeypatch):
 
     e.add_message(tid, "make it blue")                                  # Enter: tonight
     assert db.thread(tid)["ask"] == "make it blue"                      # in my words until the run sums it up
+    script.append({"kind": "triage", "data": {"kind": "build"}})        # checked: enough to build
+    e.chat_step()
     assert db.thread(tid)["state"] == "queued" and not e.build_step()
     e.run_now(tid)                                                      # the ⚡ on the card
     script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
@@ -178,7 +183,9 @@ def test_ask_mode_answers_straight_away_then_build_sends_it(setup, monkeypatch):
     e.chat_step()
     assert db.thread(tid)["state"] == "waiting" and db.thread(tid)["ask"] == "Add dark too"
 
-    e.build_it(tid)                                                     # the Build button: tonight
+    e.build_it(tid)                                                     # the Build button: tonight, once checked
+    script.append({"kind": "triage", "data": {"kind": "build"}})
+    e.chat_step()
     t = db.thread(tid)
     assert t["state"] == "queued" and t["mode"] == "build" and t["ask"] == "Add dark too" and not e.build_step()
     e.run_now(tid)
@@ -202,3 +209,87 @@ def test_api_request_bodies(setup):
     db.update_thread(tid, state="waiting", mode="build")
     assert c.post(f"/api/threads/{tid}/build", json={"now": True}).status_code == 200
     assert db.thread(tid)["state"] == "queued" and db.thread(tid)["now"] == 1
+
+
+def test_waiting_ticket_back_to_plan(setup):
+    """The Plan switch + send on a Waiting ticket: off the queue, back to Open. A cut-off build's work is parked."""
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    e, repo, origin, script = setup
+    c = TestClient(web.create_app(e))
+    tid = e.new_ticket("demo", "make it blue")
+    script.append({"kind": "triage", "data": {"title": "Blue"}})
+    e.chat_step()
+    assert c.post(f"/api/threads/{tid}/plan").status_code == 200   # never answered: Plan answers it now
+    assert db.thread(tid)["state"] == "discussing"
+    script.append({"kind": "ask", "data": {"reply": "Which blue?"}})
+    e.chat_step()
+    db.update_thread(tid, state="queued", mode="build")
+    e.add_message(tid, "and bold", now=True)                  # Build + a message on a waiting ticket: still waiting
+    assert db.thread(tid)["state"] == "queued" and db.thread(tid)["now"] == 1
+
+    (repo / "half.txt").write_text("wip")                     # as if a build was cut off
+    db.update_thread(tid, resume=1)
+    assert c.post(f"/api/threads/{tid}/plan").status_code == 200
+    t = db.thread(tid)
+    assert (t["state"], t["mode"], t["now"], t["resume"], t["stashed"]) == ("discussing", "ask", 0, 0, 1)  # "and bold" unanswered
+    assert not (repo / "half.txt").exists()
+    assert c.post(f"/api/threads/{tid}/plan").status_code == 409   # only from the queue
+
+
+def test_sorting_decides_chat_or_build(setup):
+    """A new ticket sits in Open while it's sorted. A question or idea becomes a chat, answered straight away; only a
+    clear instruction moves to Queued."""
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    e, repo, origin, script = setup
+    c = TestClient(web.create_app(e))
+    q = c.post("/api/tickets", data={"project": "demo", "text": "what about multi timers on the ui"}).json()["id"]
+    b = c.post("/api/tickets", data={"project": "demo", "text": "make the start button twice as big"}).json()["id"]
+    col = c.get("/api/board").json()["projects"][0]
+    assert {t["id"] for t in col["answered"]} == {q, b} and not col["pending"]
+
+    script.append({"kind": "triage", "data": {"kind": "ask", "title": "Multiple timers"}})
+    script.append({"kind": "triage", "data": {"kind": "build", "title": "Bigger Start button"}})
+    script.append({"kind": "ask", "data": {"reply": "Tabs or a list?"}})
+    e.chat_step(); e.chat_step(); e.chat_step()
+    assert (db.thread(q)["state"], db.messages(q)[-1]["text"]) == ("waiting", "Tabs or a list?")
+    col = c.get("/api/board").json()["projects"][0]
+    assert [t["id"] for t in col["answered"]] == [q] and [t["id"] for t in col["pending"]] == [b]
+
+
+def test_review_comment_is_checked_once(setup):
+    """A review comment arrives like a ticket: enough to go on, queued; not enough, back to Open with its question."""
+    e, repo, origin, script = setup
+    tid = e.new_ticket("demo", "make it blue")
+    script.append({"kind": "triage", "data": {"kind": "build", "title": "Blue"}})
+    e.chat_step()
+    db.update_thread(tid, state="done", review_point="It looks blue", review_state="open")
+    e.review_comment(tid, "the wrong blue")
+    assert db.thread(tid)["state"] == "triage"
+    script.append({"kind": "triage", "data": {"kind": "ask", "question": "Which blue: navy or sky?"}})
+    e.chat_step()
+    t = db.thread(tid)
+    assert (t["state"], t["mode"], t["title"]) == ("waiting", "ask", "Blue")
+    assert db.messages(tid)[-1]["text"] == "Which blue: navy or sky?"
+
+    e.review_comment(tid, "sky blue, #87ceeb")
+    script.append({"kind": "triage", "data": {"kind": "build"}})
+    e.chat_step()
+    assert db.thread(tid)["state"] == "queued"
+
+
+def test_build_without_enough_is_knocked_back_to_open(setup):
+    """Build in Open goes through the same check: not enough to go on, back to Open with what it needs."""
+    e, repo, origin, script = setup
+    tid = e.new_ticket("demo", "how could we theme it?")
+    script.append({"kind": "triage", "data": {"kind": "ask", "title": "Themes"}})
+    script.append({"kind": "ask", "data": {"reply": "A colours table. Which colours?"}})
+    e.chat_step(); e.chat_step()
+    e.build_it(tid, now=True)
+    assert db.thread(tid)["state"] == "triage"
+    script.append({"kind": "triage", "data": {"kind": "ask", "question": "Which colours should the theme have?"}})
+    e.chat_step()
+    t = db.thread(tid)
+    assert (t["state"], t["mode"], t["now"], t["title"]) == ("waiting", "ask", 0, "Themes")
+    assert db.messages(tid)[-1]["text"] == "Which colours should the theme have?"

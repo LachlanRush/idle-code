@@ -161,6 +161,7 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
     perms = "--permission-mode plan" if kind == "ask" else "--dangerously-skip-permissions"
     claude = ("claude -p \"$(cat /idle/prompt.md)\" --append-system-prompt \"$(cat /idle/system.md)\""
               f" --model {shlex.quote(model)} {perms} --strict-mcp-config"
+              + (f" --effort {shlex.quote(cfg.effort[kind])}" if cfg.effort.get(kind) else "") +
               " --output-format stream-json --verbose")
     if session_id:
         claude += f" --resume {shlex.quote(session_id)}"

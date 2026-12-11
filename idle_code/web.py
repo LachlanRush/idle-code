@@ -67,7 +67,7 @@ def create_app(engine: Engine) -> FastAPI:
                 item = {**{k: t[k] for k in ("id", "title", "ask", "mode", "state", "now", "resume", "created_at", "updated_at")},
                         "messages": [{k: m[k] for k in ("id", "author", "text", "details", "attachments", "created_at")}
                                      for m in db.messages(t["id"])]}
-                (answered if t["state"] in ("waiting", "discussing") else pending).append(item)
+                (answered if t["state"] in ("waiting", "discussing", "triage") else pending).append(item)
             pending.sort(key=lambda i: (i["state"] != "building", not i["now"], i["created_at"]))
             answered.sort(key=lambda i: -i["updated_at"])
             cols.append({"slug": slug, "pending": pending, "answered": answered,
@@ -120,6 +120,15 @@ def create_app(engine: Engine) -> FastAPI:
     def build_it(tid: int, body: BuildIt | None = None):
         check_thread(tid)
         engine.build_it(tid, now=bool(body and body.now))
+        return {"ok": True}
+
+    @app.post("/api/threads/{tid}/plan")
+    def back_to_plan(tid: int):
+        check_thread(tid)
+        try:
+            engine.back_to_plan(tid)
+        except ValueError as e:
+            raise HTTPException(409, str(e))
         return {"ok": True}
 
     @app.post("/api/threads/{tid}/close")

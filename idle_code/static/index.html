@@ -2,26 +2,52 @@
 <html lang="en-AU">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#15171a">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#191919" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
   <title>idle code</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-  <header>
-    <h1>idle code</h1>
-    <div id="usage" class="usage"></div>
-    <button id="review-btn" class="ghost">Review</button>
-  </header>
-  <nav id="tabs" class="tabs"></nav>
-  <main id="board" class="board"></main>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand"><span class="mark">✳</span>idle code</div>
+      <nav id="projects" class="projects"></nav>
+      <div id="usage" class="usage"></div>
+      <button id="review-btn" class="btn ghost">Review</button>
+    </header>
+
+    <div id="layout" class="layout">
+      <aside class="side open-side">
+        <div class="side-head">
+          <span class="side-title">Open</span><span id="open-count" class="count"></span>
+          <button id="new-btn" class="btn new" title="New ticket"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg>New</button>
+        </div>
+        <div id="open-list" class="list"></div>
+      </aside>
+
+      <main class="center">
+        <div id="thread-head" class="thread-head"></div>
+        <div id="messages" class="messages"></div>
+        <h1 id="greeting" class="greeting" hidden></h1>
+        <div id="dock" class="dock"></div>
+      </main>
+
+      <aside class="side wait-side">
+        <div class="side-head"><span class="side-title">Queued</span><span id="wait-count" class="count"></span></div>
+        <div id="wait-list" class="list"></div>
+      </aside>
+    </div>
+  </div>
 
   <section id="review" class="sheet" hidden>
-    <div class="sheet-head">
-      <div><div class="t-title">Review</div><div class="meta">Tick what works. Say what doesn't, and it goes back for another night.</div></div>
-      <button id="review-done">Done</button>
+    <div class="sheet-panel">
+      <div class="sheet-head">
+        <div><div class="sheet-title">Review</div><div class="meta">Tick what works. Say what doesn't, and it goes back for another night.</div></div>
+        <button id="review-done" class="btn primary">Done</button>
+      </div>
+      <div id="r-list" class="review-list"></div>
     </div>
-    <div id="r-list" class="review-list"></div>
   </section>
 
   <script src="/static/app.js"></script>

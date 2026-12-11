@@ -152,6 +152,8 @@ class Engine:
         """Title it, and join it to an earlier thread if it's a follow-up. Then it waits for tonight (or now)."""
         p = self.project(t["project"])
         self.status["chat"] = f"sorting #{t['id']}"
+        if t["title"]:                            # not a new ticket: one under way, submitted for build
+            return self.ready_check(t)
         recent = db.threads("project = ? AND id != ? AND updated_at > ?", (p.slug, t["id"], time.time() - 30 * 86400))
         lines = [f"- #{r['id']} [{r['state']}] {r['title']}" + (f" — {r['summary']}" if r["summary"] else "")
                  + (f" (review point: {r['review_point']})" if r["review_point"] else "") for r in recent[-20:]]
@@ -185,6 +187,30 @@ class Engine:
                              ask=(d.get("ask") or "").strip()[:200] or None, mode=mode,
                              state="discussing" if mode == "ask" else "queued")
         self.chat_wake.set()
+        self.build_wake.set()
+
+    def ready_check(self, t: dict) -> None:
+        """The same decider, each time a ticket under way is submitted for build (Build in Open, a review comment):
+        is there enough to build it without asking me anything? Yes: queued, and not checked again before it runs.
+        No: back to Open in Plan, with what it needs from me."""
+        p = self.project(t["project"])
+        self.status["chat"] = f"checking #{t['id']}"
+        prompt = (f"A ticket that's under way, which has just been submitted for build: #{t['id']} {t['title']}\n\n"
+                  "The conversation so far:\n\n" + fmt_messages(db.messages(t["id"])))
+        model = self.cfg.models["triage"]
+        r = self._record("triage", t, p, model, lambda logfile: claude.run(
+            self.cfg, p, kind="triage", prompt=prompt, system=prompt_file("triage.md"), model=model, readonly=True,
+            attachments=attachments_dir(p.slug), timeout_s=900, log_path=logfile, persist=False))
+        if not r.ok or not r.data:
+            self._chat_failed(t, r)
+            return
+        d = r.data
+        question = (d.get("question") or "").strip()
+        if d.get("kind") == "ask" and question:
+            db.add_message(t["id"], "claude", question[:2000])
+            db.update_thread(t["id"], state="waiting", mode="ask", now=0)
+        else:
+            db.update_thread(t["id"], state="queued")
         self.build_wake.set()
 
     def _chat_failed(self, t: dict, r: claude.Result) -> None:
@@ -369,6 +395,7 @@ class Engine:
 
     def new_ticket(self, project: str, text: str, context: dict | None = None,
                    attachments: list[tuple[str, bytes]] | None = None, now: bool = False) -> int:
+        """Sorting decides what it is: a Plan chat (answered straight away) or a clear instruction (queued to build)."""
         tid = db.new_thread(project)
         self.add_message(tid, text, context, attachments, now)
         return tid
@@ -395,8 +422,8 @@ class Engine:
             upd["ask"] = first[:140] + ("…" if len(first) > 140 or "\n" in text.strip() else "")
         if t["state"] in ("waiting", "done") and t["mode"] == "ask":
             upd["state"] = "discussing"
-        elif t["state"] in ("waiting", "done"):
-            upd |= {"state": "queued", "now": int(now)}
+        elif t["state"] in ("waiting", "done"):          # submitted for build: checked once, now, that there's enough
+            upd |= {"state": "triage" if t["title"] else "queued", "now": int(now)}
         elif t["state"] == "discussing":
             pass                                      # answered after the current answer
         elif t["state"] == "building":
@@ -421,6 +448,28 @@ class Engine:
         db.update_thread(thread_id, mode="build")
         self.add_message(thread_id, "Go ahead and build it, as we discussed.", now=now, keep_ask=True)
 
+    def back_to_plan(self, thread_id: int) -> None:
+        """A waiting ticket, taken off the build queue and back to Open in Plan mode (the page's Plan switch + send).
+        A build that was cut off left its work in the project: park it, as a question does, for when it's built."""
+        t = db.thread(thread_id)
+        if t["state"] != "queued":
+            raise ValueError("Only a ticket waiting to be built can go back to Plan")
+        upd: dict = {"mode": "ask", "state": "waiting", "now": 0}
+        said = [m for m in db.messages(thread_id) if m["author"] != "idle"]
+        if said and said[-1]["author"] == "me" and (not t["session_id"] or db.unseen_messages(thread_id)):
+            upd["state"] = "discussing"              # Claude hasn't answered me yet: answer it now, as a chat
+            self.chat_wake.set()
+        if t["resume"]:
+            if not self.lock.acquire(blocking=False):
+                raise ValueError("A build is running: try again when it's finished")
+            try:
+                if gitops.stash(self.project(t["project"]), thread_id):
+                    upd["stashed"] = 1
+                upd["resume"] = 0
+            finally:
+                self.lock.release()
+        db.update_thread(thread_id, **upd)
+
     def run_now(self, thread_id: int) -> None:
         db.update_thread(thread_id, now=1)
         self.build_wake.set()
@@ -435,8 +484,8 @@ class Engine:
 
     def review_comment(self, thread_id: int, text: str) -> None:
         db.add_message(thread_id, "me", "From my review — this isn't right yet: " + text)
-        db.update_thread(thread_id, review_state=None, state="queued")
-        self.build_wake.set()
+        db.update_thread(thread_id, review_state=None, state="triage", mode="build")   # checked once, like any ticket
+        self.chat_wake.set()
 
     def finish_review_all(self) -> None:
         def go():
