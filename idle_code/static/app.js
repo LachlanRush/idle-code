@@ -129,7 +129,7 @@ document.addEventListener("click", async (e) => {
   }
   if (e.target.id === "review-btn" || e.target.closest("#review-btn")) { show("review"); return loadReview(); }
   if (e.target.id === "t-now") { await post(`/api/threads/${openThread}/now`); return loadThread(openThread, false); }
-  if (e.target.id === "t-close") { await post(`/api/threads/${openThread}/close`); show(null); return loadBoard(); }
+  if (e.target.id === "t-close") { if (!confirm("End this ticket? It will leave the board.")) return; await post(`/api/threads/${openThread}/close`); show(null); return loadBoard(); }
   const pt = e.target.closest(".point");
   if (pt && e.target.closest(".tick")) { await post(`/api/review/${pt.dataset.id}/tick`); return loadReview(); }
   if (pt && e.target.closest(".no")) { const f = $("form", pt); f.hidden = false; $("input", f).focus(); return; }
