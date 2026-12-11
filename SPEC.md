@@ -60,8 +60,7 @@ Open, Build button → Waiting
     project read-only. For questions, research and plan-only tickets.
   - **Build**: sending (➤ or Enter) sends it to be built tonight; Ctrl+Enter or Ctrl+➤ runs it now, and ⚡ on a
     waiting card does the same. A message is optional: what was planned is enough.
-- **Open**: Claude has answered, or a build needs my decision. It stays until I send it to be built or press
-  **Resolve** (nothing more to do: off the board).
+- **Open**: Claude has answered, or a build needs my decision. It stays until I send it to be built.
 - A finished change closes itself: its review point (if any) is on the review list, which is where I check it worked.
   Something only I can do (unlock the phone, export a file) is a reply like any other, with attachments.
 - Failing isn't a state. Claude keeps working until it's done; it asks only when a real decision is needed.
@@ -242,7 +241,7 @@ The idle-code page is reachable only over Tailscale.
   words when I reply, summed up by the next run), and on open cards Claude's latest reply under a divider.
 - Sending: in Plan mode **Enter** sends and it's answered straight away; in Build mode **Enter** = tonight,
   **Ctrl+Enter** = now. **Shift+Enter** = new line. Waiting cards show only "Running" when one is running, and have ⚡ (run now; gone once it will run now) and ✕
-  (throw away); open cards have the chat, a message box, **Resolve**, the Plan / Build switch and ➤.
+  (throw away); open cards have the chat, a message box, the Plan / Build switch and ➤.
 - The review list (§8).
 - A small usage line: today's weekly-share use, 5-hour use, and what's running.
 

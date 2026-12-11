@@ -57,7 +57,6 @@ function card(t, project) {
     <form class="send" data-thread="${t.id}" data-key="t${t.id}" data-mode="${asking ? "ask" : "build"}">
       <textarea name="text" rows="1" placeholder="${asking ? "Message · Enter to send" : "Optional message · builds tonight (Ctrl: now)"}"></textarea>
       <div class="row"><label class="file">📎<input type="file" name="files" multiple></label><span class="files"></span>
-        <button type="button" class="ghost small" data-close="${t.id}" title="Nothing more to do: take it off the board">Resolve</button>
         <span class="switch" data-id="${t.id}"><button type="button" class="${asking ? "on" : ""}" data-mode="ask">Plan</button><button type="button" class="${asking ? "" : "on"}" data-mode="build">Build</button></span>
         <button type="button" class="send-btn" title="${asking ? "Send" : "Send to build (Ctrl: now)"}">➤</button></div>
     </form>`;
