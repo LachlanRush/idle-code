@@ -141,12 +141,13 @@ def test_enter_waits_for_tonight_and_ctrl_enter_runs_now(setup, monkeypatch):
     tid = e.new_ticket("demo", "what colour is it?", now=True)
     script.append({"kind": "triage", "data": {"title": "Colour?"}})
     e.chat_step()
-    script.append({"kind": "build", "data": {"summary": "It's red.", "details": "- app.txt: colour = red",
+    script.append({"kind": "build", "data": {"title": "What colour is it", "summary": "It's red.", "details": "- app.txt: colour = red",
                                              "finished": True, "review_point": None}})
     assert e.build_step()
     t = db.thread(tid)
     last = db.messages(tid)[-1]
     assert t["state"] == "waiting" and t["now"] == 0 and last["text"] == "It's red." and last["details"].startswith("- ")
+    assert t["title"] == "What colour is it"
     assert sh(repo, "git", "log", "--oneline").count("\n") == 0      # an answer: nothing committed
 
     e.add_message(tid, "make it blue")                                  # Enter: tonight

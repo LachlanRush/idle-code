@@ -55,16 +55,9 @@ label.file input { display: none; }
 .card .send .row button { padding: 4px 12px; font-size: 13px; margin-left: auto; }
 .empty { color: var(--dim); font-size: 13px; padding: 6px 0; }
 
-.thread { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; overscroll-behavior: contain;
-  scrollbar-width: thin; scrollbar-color: transparent transparent; }
-.thread:hover { scrollbar-color: var(--line) transparent; }
-.thread.more { mask-image: linear-gradient(to bottom, transparent 0, #000 14px); }
-.msg { overflow-wrap: anywhere; flex-shrink: 0; }
-.msg .who { font-size: 11px; color: var(--dim); }
-.msg .body { white-space: pre-wrap; }
-.msg.me .body { color: #c9cfd4; }
-.msg.idle { color: var(--dim); font-size: 13px; }
-.msg .details { margin: 6px 0 2px; padding-left: 10px; border-left: 2px solid var(--line); font-size: 14px; color: #c9cfd4; }
+.reply { overflow-wrap: anywhere; }
+.reply .body { white-space: pre-wrap; }
+.reply .details { margin: 6px 0 2px; padding-left: 10px; border-left: 2px solid var(--line); font-size: 14px; color: #c9cfd4; }
 .file-link { display: inline-block; font-size: 13px; margin-top: 2px; }
 .body code { font-size: 0.92em; background: rgba(255,255,255,0.07); padding: 0 4px; border-radius: 4px; }
 

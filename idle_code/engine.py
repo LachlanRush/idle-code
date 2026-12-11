@@ -232,8 +232,10 @@ class Engine:
                 db.add_message(t["id"], "idle", "Build stopped before finishing (" +
                                ("usage limit" if r.limit_hit else r.error[:300]) + "); it carries on next time.")
                 return
-            t = db.thread(t["id"])
             d = r.data or {}
+            if (d.get("title") or "").strip():
+                db.update_thread(t["id"], title=d["title"].strip()[:80])
+            t = db.thread(t["id"])
             reply = (d.get("summary") or d.get("reply") or claude.without_json(r.text)).strip()[:2000] or "(no reply)"
             details = (d.get("details") or "").strip()[:8000]
             if d.get("finished") is False:                    # it needs my decision: park the work so far

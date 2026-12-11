@@ -3,7 +3,6 @@
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 let board = null, tab = localStorage.getItem("tab");
-const scrolled = {};          // thread id → how far I've scrolled up from the bottom of its messages
 const more = new Set();       // replies showing their details
 
 async function api(path, opts = {}) {
@@ -38,51 +37,35 @@ function md(text) {
     .replace(/^#{1,4} (.+)$/gm, "<b>$1</b>");
 }
 
-function msg(m, project) {
-  const who = {me: "You", claude: "Claude", idle: "idle-code"}[m.author];
-  const when = new Date(m.created_at * 1000).toLocaleString("en-AU", {dateStyle: "short", timeStyle: "short"});
-  const files = (m.attachments || []).map((a) =>
-    `<a class="file-link" href="/attachments/${esc(project)}/${esc(a)}" target="_blank">📎 ${esc(a.split("/").pop())}</a>`).join("");
-  const open = more.has(m.id);
-  const details = !m.details ? "" : open
-    ? `<div class="details body">${md(m.details)}</div><button class="link" data-details="${m.id}">Less</button>`
-    : `<button class="link" data-details="${m.id}">More</button>`;
-  return `<div class="msg ${m.author}"><div class="who">${who} · ${when}</div><div class="body">${md(m.text)}</div>${details}${files}</div>`;
-}
-
-// A card's messages scroll: it's sized to show the last 2, scrolled to the bottom; scroll up for earlier ones.
-function fitThreads() {
-  document.querySelectorAll(".thread").forEach((box) => {
-    const ms = [...box.children], last2 = ms.slice(-2);
-    const h = last2.length ? last2[last2.length - 1].getBoundingClientRect().bottom - last2[0].getBoundingClientRect().top : 0;
-    box.style.maxHeight = Math.ceil(h) + 2 + "px";
-    box.classList.toggle("more", ms.length > 2);
-    box.scrollTop = box.scrollHeight - box.clientHeight - (scrolled[box.dataset.id] || 0);
-  });
-}
-document.addEventListener("scroll", (e) => {
-  const box = e.target;
-  if (box.classList?.contains("thread")) scrolled[box.dataset.id] = box.scrollHeight - box.clientHeight - box.scrollTop;
-}, true);
-
 const CHIP = {triage: "Sorting", building: "Running", queued: "Tonight"};
 
+// A card: the title (what I last asked; kept current by each run) and Claude's latest reply. Nothing else.
 function card(t, project) {
   const pending = t.state !== "waiting";
   const chip = t.state === "queued" && t.now ? "Now" : CHIP[t.state] || "";
+  const ms = t.messages, reply = [...ms].reverse().find((m) => m.author === "claude");
+  const title = t.title || ms.filter((m) => m.author === "me").map((m) => m.text).pop() || "New ticket";
   const head = `<div class="top">
-      <span class="title">#${t.id} ${esc(t.title || "New ticket")}</span>
+      <span class="title">${esc(title)}</span>
       ${pending ? `<span class="chip ${t.state} ${t.now ? "now" : ""}">${chip}${t.resume ? " · carrying on" : ""}</span>` : ""}
       ${pending && !t.now && t.state !== "building" ? `<button class="icon" data-now="${t.id}" title="Run now">⚡</button>` : ""}
       ${pending && t.state !== "building" ? `<button class="icon" data-close="${t.id}" title="Close">✕</button>` : ""}
     </div>`;
-  const reply = pending ? "" : `
+  const form = pending ? "" : `
     <form class="send" data-thread="${t.id}" data-key="t${t.id}">
       <textarea name="text" rows="1" placeholder="Reply · Enter: tonight · Ctrl+Enter: now"></textarea>
       <div class="row"><label class="file">📎<input type="file" name="files" multiple></label><span class="files"></span>
         <button type="button" class="ghost" data-close="${t.id}">Close</button></div>
     </form>`;
-  return `<div class="card ${t.state}">${head}<div class="thread" data-id="${t.id}">${t.messages.map((m) => msg(m, project)).join("")}</div>${reply}</div>`;
+  return `<div class="card ${t.state}">${head}${reply ? reply_(reply) : ""}${form}</div>`;
+}
+
+function reply_(m) {
+  const open = more.has(m.id);
+  const details = !m.details ? "" : open
+    ? `<div class="details body">${md(m.details)}</div><button class="link" data-details="${m.id}">Less</button>`
+    : `<button class="link" data-details="${m.id}">More</button>`;
+  return `<div class="reply"><div class="body">${md(m.text)}</div>${details}</div>`;
 }
 
 function saveForms() {
@@ -133,7 +116,6 @@ function render() {
         ${p.pending.map((t) => card(t, p.slug)).join("") || `<div class="empty">Nothing pending</div>`}</section>
     </div>`;
   restoreForms(saved);
-  fitThreads();
 }
 
 function grow(ta) { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight + 2, 300) + "px"; }
@@ -144,7 +126,7 @@ async function send(form, now) {
   if (now) fd.append("now", "true");
   ta.disabled = true;
   try {
-    if (form.dataset.thread) { await post(`/api/threads/${form.dataset.thread}/messages`, fd); delete scrolled[form.dataset.thread]; }
+    if (form.dataset.thread) { await post(`/api/threads/${form.dataset.thread}/messages`, fd); }
     else { fd.append("project", tab); await post("/api/tickets", fd); }
     form.reset(); ta.style.height = ""; $(".files", form).textContent = "";
     ta.disabled = false; ta.blur();
