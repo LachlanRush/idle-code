@@ -112,10 +112,10 @@ function render() {
       <div class="row"><label class="file">📎<input type="file" name="files" multiple></label><span class="files"></span></div>
     </form>
     <div class="cols">
-      <section class="col"><h2>Answered <span class="count">${p.answered.length || ""}</span></h2>
-        ${p.answered.map((t) => card(t, p.slug)).join("") || `<div class="empty">Nothing to read</div>`}</section>
-      <section class="col"><h2>Pending <span class="count">${p.pending.length || ""}</span></h2>
-        ${p.pending.map((t) => card(t, p.slug)).join("") || `<div class="empty">Nothing pending</div>`}</section>
+      <section class="col"><h2>Open <span class="count">${p.answered.length || ""}</span></h2>
+        ${p.answered.map((t) => card(t, p.slug)).join("") || `<div class="empty">Nothing open</div>`}</section>
+      <section class="col"><h2>Waiting <span class="count">${p.pending.length || ""}</span></h2>
+        ${p.pending.map((t) => card(t, p.slug)).join("") || `<div class="empty">Nothing waiting</div>`}</section>
     </div>`;
   restoreForms(saved);
 }

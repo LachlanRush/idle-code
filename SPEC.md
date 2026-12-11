@@ -48,11 +48,11 @@ Out (unless I ask):
 ## 4. Thread states
 
 ```
-New → Sorting → Pending (tonight, or now) → Running → Answered → (I reply: back to Pending) or Closed (hidden)
+New → Sorting → Waiting (tonight, or now) → Running → Open (an answer or a question) → (I reply: back to Waiting) or Closed (hidden)
 ```
 
-- **Pending**: waiting for its run. Sent with Enter it waits for tonight; Ctrl+Enter (or ⚡ on the card) runs it now.
-- **Answered**: Claude has replied with an answer or a decision it needs from me. It stays until I reply or close it.
+- **Waiting**: waiting for its run. Sent with Enter it waits for tonight; Ctrl+Enter (or ⚡ on the card) runs it now.
+- **Open**: Claude has replied with an answer or a decision it needs from me. It stays until I reply or close it.
 - A finished change closes itself: its review point (if any) is on the review list, which is where I check it worked. Something only I can do (unlock the phone, export a file) is a reply like any other, with attachments.
 - Failing isn't a state. Claude keeps working until it's done; it asks only when a real decision is needed.
 - Closed threads disappear. Closing doesn't affect review points (§8).
@@ -225,11 +225,11 @@ The idle-code page is reachable only over Tailscale.
 ## 12. Page
 
 - A tab per project, in my priority order (‹ › moves the current tab). The tab shows how many tickets are answered.
-- In a tab: a new-ticket box with attachments, then two columns: **Answered** (left) and **Pending** (right). A card
+- In a tab: a new-ticket box with attachments, then two columns: **Open** (left) and **Waiting** (right). A card
   shows a **title** (the main idea, at most 5 words, set by sorting), the **ask** (what I'm asking now, one line: my
-  words when I reply, summed up by the next run), and on answered cards Claude's latest reply under a divider.
-- Sending: **Enter** = tonight, **Ctrl+Enter** = now, **Shift+Enter** = new line. Pending cards have ⚡ (run now) and ✕
-  (close); answered cards have a reply box and **Close**.
+  words when I reply, summed up by the next run), and on open cards Claude's latest reply under a divider.
+- Sending: **Enter** = tonight, **Ctrl+Enter** = now, **Shift+Enter** = new line. Waiting cards have ⚡ (run now) and ✕
+  (close); open cards have a reply box and **Close**.
 - The review list (§8).
 - A small usage line: today's weekly-share use, 5-hour use, and what's running.
 
