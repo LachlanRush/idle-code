@@ -228,7 +228,7 @@ The idle-code page is reachable only over Tailscale.
 - In a tab: a new-ticket box with attachments, then two columns: **Open** (left) and **Waiting** (right). A card
   shows a **title** (the main idea, at most 5 words, set by sorting), the **ask** (what I'm asking now, one line: my
   words when I reply, summed up by the next run), and on open cards Claude's latest reply under a divider.
-- Sending: **Enter** = tonight, **Ctrl+Enter** = now, **Shift+Enter** = new line. Waiting cards have ⚡ (run now) and ✕
+- Sending: **Enter** = tonight, **Ctrl+Enter** = now, **Shift+Enter** = new line. Waiting cards show only "Running" when one is running, and have ⚡ (run now; gone once it will run now) and ✕
   (close); open cards have a reply box and **Close**.
 - The review list (§8).
 - A small usage line: today's weekly-share use, 5-hour use, and what's running.

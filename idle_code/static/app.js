@@ -37,18 +37,16 @@ function md(text) {
     .replace(/^#{1,4} (.+)$/gm, "<b>$1</b>");
 }
 
-const CHIP = {triage: "Sorting", building: "Running"};   // tonight is the default: no label
 
 // A card: the title (main idea, ≤5 words), what I'm asking now, and Claude's latest reply. Nothing else.
 function card(t, project) {
   const pending = t.state !== "waiting";
-  const chip = t.state === "queued" && t.now ? "Now" : CHIP[t.state] || "";
   const ms = t.messages, reply = [...ms].reverse().find((m) => m.author === "claude");
   const mine = ms.filter((m) => m.author === "me").map((m) => m.text).pop() || "";
   const title = t.title || "New ticket", ask = t.ask || mine;
   const head = `<div class="top">
       <span class="title">${esc(title)}</span>
-      ${pending && (chip || t.resume) ? `<span class="chip ${t.state} ${t.now ? "now" : ""}">${[chip, t.resume && "carrying on"].filter(Boolean).join(" · ")}</span>` : ""}
+      ${t.state === "building" ? `<span class="chip building">Running</span>` : ""}
       ${pending && !t.now && t.state !== "building" ? `<button class="icon" data-now="${t.id}" title="Run now">⚡</button>` : ""}
       ${pending && t.state !== "building" ? `<button class="icon" data-close="${t.id}" title="Close">✕</button>` : ""}
     </div>`;
