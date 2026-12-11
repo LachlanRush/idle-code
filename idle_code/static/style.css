@@ -49,13 +49,14 @@ label.file input { display: none; }
   display: flex; flex-direction: column; gap: 8px; }
 .card.waiting { border-color: #5a4a2c; }
 .card .top { display: flex; align-items: center; gap: 6px; }
-.card .title { font-weight: 600; flex: 1; min-width: 0; }
+.card .title { font-weight: 700; font-size: 16px; flex: 1; min-width: 0; color: #f3f5f7; }
 .chip { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .4px; color: var(--dim); white-space: nowrap; }
 .chip.building, .chip.now { color: var(--accent); }
 .card .send .row button { padding: 4px 12px; font-size: 13px; margin-left: auto; }
 .empty { color: var(--dim); font-size: 13px; padding: 6px 0; }
 
-.reply { overflow-wrap: anywhere; }
+.card .ask { font-weight: 500; color: var(--accent); font-size: 14px; margin-top: -5px; overflow-wrap: anywhere; }
+.reply { overflow-wrap: anywhere; color: #b9c0c7; font-size: 14px; border-top: 1px solid var(--line); padding-top: 8px; }
 .reply .body { white-space: pre-wrap; }
 .reply .details { margin: 6px 0 2px; padding-left: 10px; border-left: 2px solid var(--line); font-size: 14px; color: #c9cfd4; }
 .file-link { display: inline-block; font-size: 13px; margin-top: 2px; }

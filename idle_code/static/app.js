@@ -39,12 +39,13 @@ function md(text) {
 
 const CHIP = {triage: "Sorting", building: "Running", queued: "Tonight"};
 
-// A card: the title (what I last asked; kept current by each run) and Claude's latest reply. Nothing else.
+// A card: the title (main idea, ≤5 words), what I'm asking now, and Claude's latest reply. Nothing else.
 function card(t, project) {
   const pending = t.state !== "waiting";
   const chip = t.state === "queued" && t.now ? "Now" : CHIP[t.state] || "";
   const ms = t.messages, reply = [...ms].reverse().find((m) => m.author === "claude");
-  const title = t.title || ms.filter((m) => m.author === "me").map((m) => m.text).pop() || "New ticket";
+  const mine = ms.filter((m) => m.author === "me").map((m) => m.text).pop() || "";
+  const title = t.title || "New ticket", ask = t.ask || mine;
   const head = `<div class="top">
       <span class="title">${esc(title)}</span>
       ${pending ? `<span class="chip ${t.state} ${t.now ? "now" : ""}">${chip}${t.resume ? " · carrying on" : ""}</span>` : ""}
@@ -57,7 +58,8 @@ function card(t, project) {
       <div class="row"><label class="file">📎<input type="file" name="files" multiple></label><span class="files"></span>
         <button type="button" class="ghost" data-close="${t.id}">Close</button></div>
     </form>`;
-  return `<div class="card ${t.state}">${head}${reply ? reply_(reply) : ""}${form}</div>`;
+  const answered = reply && !pending ? reply_(reply) : "";   // a pending card's reply is still to come
+  return `<div class="card ${t.state}">${head}${ask ? `<div class="ask">${esc(ask)}</div>` : ""}${answered}${form}</div>`;
 }
 
 function reply_(m) {

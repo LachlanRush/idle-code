@@ -29,15 +29,15 @@ send: a change to make, a bug, or a question to answer.
 A final message ending in this JSON block, and nothing after it:
 
 ```json
-{"title": "<what I'm asking for now, in at most 60 characters>",
+{"ask": "<what I'm asking for now, one short sentence>",
  "summary": "<what I see first: the answer, what you changed, or the decision you need from me>",
  "details": "<the facts behind it, for when I want more, or null>",
  "finished": true,
  "review_point": "<one short line I can check by hand on my phone, or null>"}
 ```
 
-- **title**: the thread's title on my board. It sums up my latest request in this thread (not the first one), so I
-  know what you're working on without reading back. Plain words, no ticket number.
+- **ask**: shown above your summary on my board. It sums up my latest request in this thread (not the first one), so I
+  know what you were answering without reading back. Plain words, e.g. "Set up the SoundCloud test".
 - **summary**: 1–3 short sentences, the core only. If you need something from me, end with it.
 - **details**: condensed facts, no fluff: short "- " lines (options and why, what you checked, numbers, files changed,
   key links). No introductions, no restating the summary, no headings. Null if the summary says it all.

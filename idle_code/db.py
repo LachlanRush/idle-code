@@ -14,7 +14,8 @@ CREATE TABLE IF NOT EXISTS projects (slug TEXT PRIMARY KEY, priority INTEGER NOT
 CREATE TABLE IF NOT EXISTS threads (
   id INTEGER PRIMARY KEY,
   project TEXT NOT NULL,
-  title TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL DEFAULT '',   -- the main idea, at most 5 words
+  ask TEXT,                         -- what I'm asking for now, one line (my latest request in the thread)
   state TEXT NOT NULL,              -- triage | queued | building | waiting (answered) | done (closed)
   now INTEGER NOT NULL DEFAULT 0,   -- build straight away, not only at night
   session_id TEXT,                  -- the thread's Claude session, resumed by every run
@@ -95,6 +96,8 @@ def init(projects: list[str]) -> None:
         c.executescript(SCHEMA)
         if "details" not in {r["name"] for r in c.execute("PRAGMA table_info(messages)")}:
             c.execute("ALTER TABLE messages ADD COLUMN details TEXT")
+        if "ask" not in {r["name"] for r in c.execute("PRAGMA table_info(threads)")}:
+            c.execute("ALTER TABLE threads ADD COLUMN ask TEXT")
         have = {r["slug"] for r in c.execute("SELECT slug FROM projects")}
         top = c.execute("SELECT COALESCE(MAX(priority), -1) FROM projects").fetchone()[0]
         for slug in projects:

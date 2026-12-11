@@ -141,6 +141,8 @@ class Engine:
             db.move_messages(t["id"], f)
             db.add_message(f, "idle", f"New message added here (sorted as a follow-up of #{f}).")
             upd = {"now": 1} if t["now"] else {}
+            if (d.get("ask") or "").strip():
+                upd["ask"] = d["ask"].strip()[:200]
             if other["state"] != "building":                      # a running one picks it up when it finishes
                 upd["state"] = "queued"
             if other["review_state"] == "open":                   # it isn't right yet: off the review list for now
@@ -148,8 +150,8 @@ class Engine:
             if upd:
                 db.update_thread(f, **upd)
         else:
-            db.update_thread(t["id"], title=(d.get("title") or "")[:80] or "Untitled", size=d.get("size"),
-                             state="queued")
+            db.update_thread(t["id"], title=(d.get("title") or "")[:60] or "Untitled", size=d.get("size"),
+                             ask=(d.get("ask") or "").strip()[:200] or None, state="queued")
         self.build_wake.set()
 
     def _chat_failed(self, t: dict, r: claude.Result) -> None:
@@ -233,8 +235,8 @@ class Engine:
                                ("usage limit" if r.limit_hit else r.error[:300]) + "); it carries on next time.")
                 return
             d = r.data or {}
-            if (d.get("title") or "").strip():
-                db.update_thread(t["id"], title=d["title"].strip()[:80])
+            if (d.get("ask") or "").strip():
+                db.update_thread(t["id"], ask=d["ask"].strip()[:200])
             t = db.thread(t["id"])
             reply = (d.get("summary") or d.get("reply") or claude.without_json(r.text)).strip()[:2000] or "(no reply)"
             details = (d.get("details") or "").strip()[:8000]
@@ -350,12 +352,15 @@ class Engine:
             with db.connect() as c:
                 c.execute("UPDATE messages SET attachments = ? WHERE id = ?", (json.dumps(names), mid))
         upd: dict = {}
+        if t["state"] != "triage":                  # what I'm asking now, in my words until the next run sums it up
+            first = text.strip().splitlines()[0] if text.strip() else ""
+            upd["ask"] = first[:140] + ("…" if len(first) > 140 or "\n" in text.strip() else "")
         if t["state"] in ("waiting", "done"):
-            upd = {"state": "queued", "now": int(now)}
+            upd |= {"state": "queued", "now": int(now)}
         elif t["state"] == "building":
-            upd = {"now": int(now)}                   # for the run that follows this one
+            upd["now"] = int(now)                     # for the run that follows this one
         elif now:
-            upd = {"now": 1}
+            upd["now"] = 1
         if upd:
             db.update_thread(thread_id, **upd)
         self.backoff.pop(thread_id, None)
