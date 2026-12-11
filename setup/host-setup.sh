@@ -1,0 +1,21 @@
+#!/bin/bash
+# idle-code: one-time host setup (run with sudo). Safe to run again.
+#  1. NVIDIA Container Toolkit, so project containers can use the GPU (docker run --gpus all).
+#     Docker is reloaded, not restarted, so running containers keep running.
+#     The toolkit's own nvidia-cdi-refresh units regenerate /etc/cdi/nvidia.yaml at boot and after driver updates.
+#  2. The firewall for project containers (setup/firewall.nft), loaded at boot.
+set -euo pipefail
+cd "$(dirname "$0")"
+[ "$(id -u)" = 0 ] || { echo "Run with sudo"; exit 1; }
+
+pacman -S --needed --noconfirm nvidia-container-toolkit
+nvidia-ctk runtime configure --runtime=docker
+systemctl reload docker
+
+install -D -m 0644 firewall.nft /etc/idle-code/firewall.nft
+install -m 0644 idle-code-firewall.service /etc/systemd/system/idle-code-firewall.service
+systemctl daemon-reload
+systemctl enable idle-code-firewall.service
+systemctl restart idle-code-firewall.service
+nft list table inet idle_code >/dev/null && echo "Firewall loaded."
+docker info --format '{{json .Runtimes}}' | grep -q nvidia && echo "Docker knows the nvidia runtime."

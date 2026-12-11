@@ -1,0 +1,33 @@
+#!/usr/sbin/nft -f
+# idle-code: what project containers may reach (SPEC.md §11).
+# Each project's containers use their own bridge, named idl-<short name>. The internet is open; my home network,
+# my tailnet and this PC itself are not, apart from the exceptions listed per project below.
+# Its own table and hooks, so a drop here is final: Docker's and Tailscale's own rules (ts-forward accepts anything
+# going out over tailscale0) can't let it through.
+
+destroy table inet idle_code
+table inet idle_code {
+  set private4 {
+    type ipv4_addr; flags interval
+    elements = { 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 100.64.0.0/10, 169.254.0.0/16, 127.0.0.0/8 }
+  }
+
+  chain forward {
+    type filter hook forward priority filter - 10; policy accept;
+    iifname != "idl-*" accept
+
+    # Inside the project's own network.
+    iifname "idl-mh" ip daddr 10.201.1.0/24 accept
+
+    # Per-project exceptions.
+    iifname "idl-mh" ip daddr 100.90.89.29 tcp dport 8765 accept comment "music-hunter: the Pi's app (logs)"
+
+    ip daddr @private4 drop
+    meta nfproto ipv6 drop
+  }
+
+  chain input {
+    type filter hook input priority filter - 10; policy accept;
+    iifname "idl-*" drop comment "nothing on this PC itself"
+  }
+}

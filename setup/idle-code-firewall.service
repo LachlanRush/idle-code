@@ -1,0 +1,14 @@
+[Unit]
+Description=idle-code: firewall for project containers (SPEC.md §11)
+After=network-pre.target
+Before=docker.service
+Wants=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/nft -f /etc/idle-code/firewall.nft
+ExecStop=/usr/bin/nft destroy table inet idle_code
+
+[Install]
+WantedBy=multi-user.target

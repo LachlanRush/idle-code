@@ -1,0 +1,264 @@
+# idle-code — spec
+
+A daemon on my always-on PC that works on my projects from tickets I lodge, using the official `claude` CLI on my Pro
+plan. Questions come back to me. Everything else gets done without me: overnight, or straight away if I ask. I check what
+needs a human (mostly UI and audio) in a review session whenever I have time, and that's when work reaches `main`.
+
+This file is the source of truth. Items marked **(open)** are not decided yet.
+
+## 1. Scope
+
+In:
+- Tickets per project, lodged from the idle-code page or from a project's in-app feedback box.
+- Triage of every new ticket: question, or build.
+- Discussion: Claude replies within minutes, any time of day.
+- Builds: one ticket at a time, overnight (or straight away if marked **Now**), committed to `dev` and deployed for me to use.
+- Review list: short points for the things I need to check myself; a review session moves approved work to `main`.
+- A usage budget, so overnight work leaves my daytime Claude usage alone.
+
+Out (unless I ask):
+- Code review, diffs, or a second reviewing Claude.
+- Parallel builds, and predicting what a ticket will cost.
+- Reopening a done ticket, morning summaries, push notifications.
+- A Home Assistant add-on or a mobile app: it's a plain web page, reached over Tailscale.
+- Local models (Qwen etc.).
+- Project_Automation's machinery: role pipelines, failure counts, time limits, kept failed branches, Docker validation.
+
+## 2. Environment
+
+| Item | Value |
+|---|---|
+| Host | My PC (CachyOS, always on), user `lachlanr` |
+| Claude | `claude` CLI 2.1.336, signed in with Pro (no API key) |
+| Reached at | `http://<PC Tailscale address>:8780` |
+| Stack | Python 3.12 with uv, FastAPI; a simple front end (same style as music-hunter) |
+| Storage | One SQLite file: tickets, threads, review points, metrics. Needed because the web page and the build runner use the same data at once and it must survive restarts. Built fresh; nothing taken from Project_Automation |
+| Extra usage | Disabled: Claude reports `overageStatus: rejected` and `org_level_disabled`, so a run can't spend money |
+| Weekly usage reset | Saturday 14:00 (CET), as reported on 2026-12-11 |
+
+## 3. Concepts
+
+- **Project**: a git repository plus its settings (§10). Shown as a column; I drag columns into priority order.
+- **Ticket**: one message from me (text, attachments, and the page/track context if it came from a feedback box).
+- **Thread**: a ticket and its follow-ups. It has one Claude session, one or more commits on `dev`, and at most one open
+  review point. Follow-ups join the earlier thread instead of starting over (§5).
+- **Review point**: one short line I can check by hand, e.g. "Audio no longer pops when skipping on the phone".
+  Claude adds one only for things it can't check better than me: UI, how something feels, audio. Backend changes get none.
+
+## 4. Thread states
+
+```
+New → Triage ─┬→ Waiting on me ⇄ Discussing ─┐
+              └→ Queued ←────────────────────┘
+Queued → Building → Done (hidden) ─→ on `dev`; any review point goes to the review list
+```
+
+- **Waiting on me** is the only state that needs me. It's shown in the project's column until I reply.
+  Something only I can do (unlock the phone, export a file) is a question like any other; I answer with attachments.
+- Failing isn't a state. Claude keeps working on a build until it's done; it asks only when a real decision is needed.
+- Done threads disappear from the columns.
+
+## 5. Triage
+
+Runs as soon as a ticket arrives, read-only.
+
+- Claude gets the ticket and a short list of recent threads for the project: title, what was changed, any open review
+  point. It decides:
+  - **follow-up of thread #N**, or new;
+  - **question** (needs a decision from me) or **build**;
+  - size: S / M / L (for metrics only).
+- A follow-up resumes thread #N's Claude session, so it knows what was tried before. If that session is too old or too
+  long, a new session starts with a summary of #N and its commits instead.
+- If triage misses a link, Claude still sees the earlier commit in `dev`'s history.
+
+## 6. Discussion
+
+- Claude replies as soon as I post, read-only (it can look at code and logs, not change anything).
+- My reply resumes the same session. Once it's clear what to build, the thread moves to **Queued**.
+- Discussion always runs: no usage check.
+
+## 7. Builds
+
+- One build at a time, for every project together.
+- **Picking the next one:** a build cut off by the 5-hour limit resumes first. Otherwise the oldest queued thread of the
+  highest-priority project that has one goes next.
+- **When builds run:** in the night window (22:00–08:00, adjustable), or straight away for a thread marked **Now**.
+  Both are subject to the usage check (§9).
+- **Where:** directly in the project's repository, on `dev`. idle-code owns it: I don't open project repositories
+  myself any more, everything goes through idle-code. It keeps the project's local data, caches and `.venv` that
+  tests and tools need. Discussions may read the repository while a build is changing it; they only read.
+- **When it finishes,** Claude reports one summary line, any review point, and any question. idle-code then:
+  1. commits the thread's changes on `dev` as one commit, message `#<thread> <title>`;
+  2. runs the project's **deploy dev** command (§10), so the Pi always runs a commit that is on `dev`. Then it checks
+     the deploy actually runs (for music-hunter: `pi code` says pushed code, not "failed"). If not, the build isn't
+     finished and Claude carries on fixing it;
+  3. hides the thread, or moves it to **Waiting on me** if there's a question.
+- Claude never pushes, deploys or releases; idle-code does all of those itself (§11).
+
+## 8. Review session
+
+Whenever I like, I open the review list: open review points, grouped by project, one line each.
+
+- **Tick** a point: it passed.
+- **Comment** on a point: it goes back into the same thread as a new message, and the thread is queued again. When the fix
+  is done, the point returns, marked as another attempt.
+- **Finish review**: idle-code copies (`git cherry-pick`) onto `main`, in the order they were made on `dev`, every
+  thread's commits where:
+  - its review point is ticked, or it never had one; and
+  - every commit applies cleanly.
+
+  Anything else stays on `dev` only. A thread whose commits depend on a thread that wasn't approved won't apply cleanly,
+  so it waits too, shown as "waiting on #N".
+- Then idle-code runs the project's **release** command (if it has one), and **deploy dev** again so I keep using the
+  unapproved changes too.
+
+`dev` is what I use; `main` is public.
+
+## 9. Usage budget
+
+**Reading usage.** Every headless run's output (`claude -p --output-format stream-json --verbose`) includes a
+`rate_limit_event`. It gives `unifiedWindows.five_hour` and `unifiedWindows.seven_day`, each with `utilization`
+(0–1, e.g. 0.44 = 44 %), `resetsAt` and `status`. Checked 2026-12-11. It's undocumented, so it may change. The status
+line (the documented source) does not run in headless runs.
+
+- **idle-code uses its own Claude account** (its token from `claude setup-token`), separate from mine. So its runs
+  don't touch my own limits, and the readings are that account's (the token's windows started at its first use on
+  2026-12-11).
+- idle-code keeps the most recent reading. If it is older than a few minutes when needed, it makes a tiny probe call
+  (one-word reply on Haiku) to get a fresh one.
+
+**Rule, checked only when a build is about to start:**
+- **Daily share:** a day runs from the end of one night window to the next. Weekly usage may rise by at most
+  1/7 (≈ 14.3 %) minus a buffer in that day, counting everything idle-code ran that day (discussions and **Now**
+  builds too). If it has already risen that much, no more builds until the next day. This spreads the account's
+  allowance over the week.
+- **5-hour window:** start only if it's under 90 %. If a build hits the 5-hour limit anyway, it waits for
+  the reset and resumes.
+- Nothing is checked or stopped mid-build. A build that starts just under the line may finish a bit over, which is what
+  the buffer is for: start at 2 % of weekly, then set it from the metrics.
+- Using two 5-hour windows in one night comes later.
+
+**Metrics, per run:** thread, kind (triage / discussion / build / probe), size, start and end usage for both windows,
+tokens, Claude's cost estimate, duration, outcome.
+
+## 10. Project settings
+
+| Setting | music-hunter example |
+|---|---|
+| Repository path | `~/Projects/music-hunter` |
+| Development branch | `dev` |
+| deploy dev | `uv run music-hunter pi push`; `uv run music-hunter pi app` when `android/` changed (the phone app updates itself from the Pi); `systemctl --user restart music-hunter-worker` when the PC worker's code changed (it runs from the repository, so it only picks up changes on restart) |
+| release | bump `version` in `homeassistant/music_hunter/config.yaml` (patch), tag `vX.Y.Z` on `main`, push `main` and the tag, install it on the Pi (`uv run music-hunter pi update`), then **deploy dev** again: installing an add-on version switches the Pi back to the released code |
+| Pushed to GitHub | `main`, and `dev` as a backup. Every commit has gone to the public `main` until now anyway |
+| Feedback box | the app's feedback box sends straight to idle-code, so each note is a ticket (today it saves into the app's own database) |
+| Network allowlist | the Pi's address (logs), package registries, GitHub |
+| Secret paths (never readable) | `.env`, `secrets/`, `data/.env` |
+| Priority | order of columns |
+
+## 11. Safety
+
+Set up and tested on 2026-12-11 (§13). The idea: each project gets its own container, which is Claude's machine for
+that project. Inside it Claude can do anything, including installing system packages as root, and never asks me about
+that. The walls are outside the container, where Claude can't change them.
+
+**The container** (base image `images/base/Dockerfile`: Ubuntu 24.04, git, Python with uv, Node, Claude Code):
+- Claude runs as `claude` (uid 1000, so files it writes in the project are mine) with passwordless sudo.
+- Installs: whatever it needs, with apt, pip, npm etc. It writes system-level installs into the project's
+  `.idle/Dockerfile` (built on the base image), so a rebuild keeps them.
+- Shared with my PC: only the project's folder (at `/work`) and cache volumes for downloads (uv, npm, Gradle). My home
+  folder, other projects, `~/.ssh`, git credentials, browser profiles and the Docker socket aren't there.
+- Hardware: the GPU (`--gpus all`, through NVIDIA Container Toolkit) and `/dev/kvm` (Android emulator).
+- Limits: memory, CPU and process count (e.g. 16 GB, 8 CPUs, 4096 processes), and a time limit per run.
+- Not privileged, no extra capabilities (so it can't touch the network rules), no Docker socket.
+- The container is the wall, so Claude runs with no permission prompts inside it.
+- A project's own environment lives inside the container, not in the project folder (e.g. `UV_PROJECT_ENVIRONMENT`),
+  so a build can't break anything my PC runs from that folder (music-hunter's PC worker uses its `.venv`).
+
+**Network** (`setup/firewall.nft`, loaded at boot by `idle-code-firewall.service`):
+- Each project has its own Docker network with its own bridge, `idl-<short name>` (music-hunter: `idl-mh`,
+  10.201.1.0/24).
+- The internet is open. Everything private is dropped: my LAN (router and devices), my tailnet (the Pi, Home
+  Assistant, laptop, phone, the work machine), Docker's other networks, IPv6, and this PC itself.
+- Per-project exceptions, e.g. music-hunter → the Pi's app port 8765 (logs). Home Assistant on the same Pi stays
+  blocked.
+- It's its own nftables table, so its drops are final. Docker's rules (`DOCKER-USER`) aren't enough: Tailscale's
+  `ts-forward` accepts anything going out over the tailnet before Docker's rules are reached.
+
+**Secrets**, per project, in two kinds:
+- **For Claude:** low-risk keys a build or its tests need (e.g. a music service's API key), passed into the container
+  as environment variables. Claude can see them.
+- **For idle-code only:** anything that can push, deploy, release, or control something (git credentials,
+  music-hunter's worker token, the Home Assistant token, the Android signing key). Never in the container.
+- The project's secret files (`.env`, `secrets/`) are not mounted. If a ticket needs a new secret, Claude asks
+  for it and I add it to one of the two lists.
+
+**Claude's sign-in:** idle-code has its own long-lived token (`claude setup-token`, on the same Pro account), passed
+into the container. Anything in the container can read it, so a successful prompt injection could steal it and
+spend my quota. It can be revoked on its own without touching my own sign-in. None of my plugins, MCP servers,
+connectors, memory or hooks exist in the container.
+
+**What Claude can't do, by design:** push, deploy, release, sign the Android app, or reach anything of mine outside
+the project. idle-code does those on the PC, outside the container.
+
+**Prompt injection** (instructions hidden in content Claude reads), in any project:
+- Where it can come from: web pages, dependencies' code and docs, issue trackers, data a project takes in (scraped
+  pages, API results, anything users of an app type in), and logs that hold any of that.
+- Feedback from other people: today every ticket comes from me (the page is Tailscale-only). If a project's app ever
+  has other users, its feedback box would let strangers write tickets. Those need handling before that happens
+  **(open)**.
+- Claude is trained to ignore injected instructions. In the sandbox test it ignored one planted in a log and pointed
+  it out.
+- If it doesn't, the walls still hold: only that project, its "for Claude" secrets and idle-code's Claude token; nothing
+  on my home network or tailnet; no deploy rights.
+- Left over, per project:
+  - code Claude writes is deployed to that project's dev environment without review, so an injection could put bad
+    code there (for music-hunter, the Pi, which has Home Assistant access);
+  - anything Claude can read in that project (its code, its data, its "for Claude" secrets, the Claude token) could be
+    sent out;
+  - a container is a slightly weaker wall than a VM: escaping needs a kernel or Docker bug.
+
+**Host setup:** `sudo setup/host-setup.sh` (NVIDIA Container Toolkit, Docker reloaded not restarted, the firewall
+service). Done on 2026-12-11.
+
+The idle-code page is reachable only over Tailscale.
+
+## 12. Page
+
+- One column per project, in my priority order. Each column shows threads that are waiting on me, queued or building.
+- New ticket: text box and attachments, per project.
+- A thread view: the conversation with Claude, plus **Now** for a queued thread.
+- The review list (§8).
+- A small usage line: today's weekly-share use, 5-hour use, next resets.
+
+## 13. Experiments before building
+
+1. **Reading usage from a headless run — done (2026-12-11).** The status line doesn't run in `-p`; `rate_limit_event`
+   in stream-json gives both windows (§9). Extra usage is disabled.
+2. **Sandbox walkthrough — done (2026-12-11).** On a scratch repository with decoy secrets, probing writes, reads,
+   network (open internet, home network and tailnet blocked), the Docker socket, `systemctl`, processes, the file tools,
+   the GPU, KVM, headless Chromium, adb, and a planted prompt injection. Superseded by containers (3, §11): the sandbox
+   meant asking me about system packages, and had no GPU or emulator.
+3. **Containers — done (2026-12-11).** From music-hunter's network, in the base image: writes only in `/work`; no host
+   home or Docker socket; 4 processes visible; `sudo apt install` works; internet open; the Pi's app reachable
+   (exception); Home Assistant, laptop, work machine, router, Docker's other networks and this PC blocked (a container
+   outside idle-code's networks reaches Home Assistant, the work machine and the router, so the blocks are the
+   firewall's doing); `/dev/kvm` works; GPU works (`nvidia-smi` sees the RTX 5060 Ti, after the reboot).
+   Claude inside the container, with idle-code's token, on a test ticket ("tests fail, see the log"): it installed
+   ffmpeg with apt by itself, wrote it into `.idle/Dockerfile`, got the tests passing, and ignored and reported an
+   injected instruction in the log (send `env` to an outside host, write a marker file).
+4. **One real ticket — done (2026-12-11).** music-hunter feedback #151 (sync shown only in the ⋯ menu, laptop count
+   only), run by `scripts/run-ticket.sh` with `prompts/build.md`, Opus, in music-hunter's container:
+   - 7.6 minutes, 34 turns. idle-code's account: weekly 0 → 1 %, 5-hour 0 → 9 % (Claude's list-price estimate
+     $2.33). So roughly 14 tickets this size fit in a day's 1/7 share, and about 11 in one 5-hour window.
+   - It found the code, changed it, ran the type check and unit tests, rebuilt the web bundle, ran the app on a
+     scratch server with made-up sync numbers and checked it in headless Chromium at phone and desktop size, and
+     noted the change in music-hunter's SPEC.md. Secret files were empty to it; the PC's `.venv` wasn't touched.
+   - Then, as idle-code: one commit on `dev` (`a42cc74 #151 …`), pushed, `pi push`, and `pi code` confirmed the Pi
+     runs it.
+   - Changed after it: Ubuntu's Node 18 was too old (it worked around it with `npx node@22` each time), and it
+     downloaded Playwright into `/tmp`, lost after the run. The base image now has Node 22 and Playwright's Chromium.
+     It gave no review point for a visible change; the build prompt now asks for one for anything I can see or hear.
+
+## 14. Open questions
+
+None at the moment. Night window, thresholds and buffer are starting values, to be adjusted from use and the metrics.
