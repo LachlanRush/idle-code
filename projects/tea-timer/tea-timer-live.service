@@ -1,0 +1,11 @@
+[Unit]
+Description=Tea timer (idle-code test project): the deployed dev copy, on the Tailscale address
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 -m http.server 8790 --bind 100.68.159.86 --directory %h/.local/share/idle-code/mock/tea-timer-live
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target
