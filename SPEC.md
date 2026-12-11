@@ -150,7 +150,7 @@ tokens, Claude's cost estimate, duration, outcome.
 | deploy dev | `uv run music-hunter pi push`; `uv run music-hunter pi app` when `android/` changed (the phone app updates itself from the Pi); `systemctl --user restart music-hunter-worker` when the PC worker's code changed (it runs from the repository, so it only picks up changes on restart) |
 | release | bump `version` in `homeassistant/music_hunter/config.yaml` (patch), tag `vX.Y.Z` on `main`, push `main` and the tag, install it on the Pi (`uv run music-hunter pi update`), then **deploy dev** again: installing an add-on version switches the Pi back to the released code |
 | Pushed to GitHub | `main`, and `dev` as a backup. Every commit has gone to the public `main` until now anyway |
-| Feedback box | the app's feedback box sends straight to idle-code, so each note is a ticket (today it saves into the app's own database) |
+| Feedback box | idle-code reads the app's feedback list every 2 minutes (`/api/admin/feedback` on the Pi, with the worker token from the project's `.env`, read on this PC only); each new note becomes a ticket with its page and context. Notes from before idle-code (up to #152) are not imported. The app itself is unchanged |
 | Network allowlist | the Pi's address (logs), package registries, GitHub |
 | Secret paths (never readable) | `.env`, `secrets/`, `data/.env` |
 | Priority | order of columns |

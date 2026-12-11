@@ -1,0 +1,455 @@
+"""The orchestrator (SPEC.md §4–§9): triage and discussion straight away, builds one at a time, the review session."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import logging
+import shutil
+import threading
+import time
+from pathlib import Path
+
+from . import budget, claude, db, gitops
+from .config import DATA_DIR, REPO, Config, Project
+
+log = logging.getLogger("idle-code")
+PROMPTS = REPO / "prompts"
+
+
+def prompt_file(name: str) -> str:
+    return (PROMPTS / name).read_text()
+
+
+def attachments_dir(project: str) -> Path:
+    return DATA_DIR / "attachments" / project
+
+
+def fmt_time(t: float) -> str:
+    return dt.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")
+
+
+def fmt_messages(msgs: list[dict]) -> str:
+    out = []
+    for m in msgs:
+        who = {"me": "Me", "claude": "You (earlier)", "idle": "idle-code"}[m["author"]]
+        head = f"{who}, {fmt_time(m['created_at'])}"
+        if m["context"]:
+            head += " — sent from the app's feedback box: " + ", ".join(f"{k}={v}" for k, v in m["context"].items())
+        body = m["text"]
+        if m["attachments"]:
+            body += "\nAttachments: " + ", ".join(f"/idle-attachments/{a}" for a in m["attachments"])
+        out.append(f"### {head}\n{body}")
+    return "\n\n".join(out)
+
+
+class Engine:
+    def __init__(self, cfg: Config):
+        self.cfg = cfg
+        self.chat_wake = threading.Event()
+        self.build_wake = threading.Event()
+        self.chat_paused_until = 0.0
+        self.builds_paused_until = 0.0
+        self.backoff: dict[int, float] = {}
+        self.status = {"chat": "idle", "build": "idle", "gate": ""}
+        self.lock = threading.Lock()          # one review session at a time, and not during a build's git work
+
+    # --- lifecycle --------------------------------------------------------------------------------------------------
+
+    def recover(self) -> None:
+        """After a restart: a build that was running is resumed first."""
+        for t in db.threads("state = 'building'"):
+            db.update_thread(t["id"], state="queued", resume=1)
+            db.add_message(t["id"], "idle", "idle-code restarted during this build; it carries on next time.")
+
+    def start(self) -> None:
+        self.recover()
+        threading.Thread(target=self._loop, args=(self.chat_step, self.chat_wake, 30), daemon=True,
+                         name="chat").start()
+        threading.Thread(target=self._loop, args=(self.build_step, self.build_wake, 60), daemon=True,
+                         name="build").start()
+        threading.Thread(target=self._loop, args=(self.feedback_step, threading.Event(), 120), daemon=True,
+                         name="feedback").start()
+
+    def _loop(self, step, wake: threading.Event, idle_s: int) -> None:
+        while True:
+            try:
+                did = step()
+            except Exception:
+                log.exception("step failed")
+                did = False
+            if not did:
+                wake.wait(idle_s)
+                wake.clear()
+
+    def project(self, slug: str) -> Project:
+        return self.cfg.projects[slug]
+
+    def _record(self, kind: str, t: dict | None, p: Project, model: str, fn) -> claude.Result:
+        before = db.last_reading()
+        run_id = db.start_run(p.slug, kind, t["id"] if t else None, model, before, (t or {}).get("size"), "")
+        logfile = DATA_DIR / "logs" / f"run-{run_id}.jsonl"
+        r: claude.Result = fn(logfile)
+        if r.reading:
+            db.add_reading(r.reading)
+        outcome = "ok" if r.ok else ("limit" if r.limit_hit else "timeout" if r.timed_out else "error")
+        db.end_run(run_id, outcome, r.cost, r.turns, r.reading)
+        with db.connect() as c:
+            c.execute("UPDATE runs SET log = ? WHERE id = ?", (str(logfile), run_id))
+        return r
+
+    def _limit_pause(self, r: claude.Result) -> float:
+        resets = [x for x in ((r.reading or {}).get("five_resets"), (r.reading or {}).get("seven_resets")) if x]
+        reading = r.reading or {}
+        if (reading.get("five_hour") or 0) >= 1 and reading.get("five_resets"):
+            return reading["five_resets"] + 60
+        return (min(resets) + 60) if resets else time.time() + 3600
+
+    # --- triage and discussion --------------------------------------------------------------------------------------
+
+    def chat_step(self) -> bool:
+        if time.time() < self.chat_paused_until:
+            return False
+        for t in db.threads("state = 'triage'"):
+            if self.backoff.get(t["id"], 0) <= time.time():
+                self.triage(t)
+                return True
+        for t in db.threads("state = 'discussing'"):
+            if self.backoff.get(t["id"], 0) <= time.time():
+                self.discuss(t)
+                return True
+        self.status["chat"] = "idle"
+        return False
+
+    def triage(self, t: dict) -> None:
+        p = self.project(t["project"])
+        self.status["chat"] = f"sorting #{t['id']}"
+        recent = db.threads("project = ? AND id != ? AND updated_at > ?", (p.slug, t["id"], time.time() - 30 * 86400))
+        lines = [f"- #{r['id']} [{r['state']}] {r['title']}" + (f" — {r['summary']}" if r["summary"] else "")
+                 + (f" (review point: {r['review_point']})" if r["review_point"] else "") for r in recent[-20:]]
+        prompt = ("The new ticket:\n\n" + fmt_messages(db.unseen_messages(t["id"])) + "\n\nRecent threads in this "
+                  "project:\n" + ("\n".join(lines) if lines else "(none)"))
+        model = self.cfg.models["triage"]
+        r = self._record("triage", t, p, model, lambda logfile: claude.run(
+            self.cfg, p, kind="triage", prompt=prompt, system=prompt_file("triage.md"), model=model, readonly=True,
+            attachments=attachments_dir(p.slug), timeout_s=900, log_path=logfile, persist=False))
+        if not r.ok or not r.data:
+            self._chat_failed(t, r)
+            return
+        d = r.data
+        kind = "discuss" if d.get("kind") == "discuss" else "build"
+        target = t
+        f = d.get("follow_up_of")
+        if isinstance(f, int) and f != t["id"]:
+            other = db.thread(f)
+            if other and other["project"] == p.slug:
+                db.move_messages(t["id"], f)
+                target = other
+                db.add_message(f, "idle", f"New message added here (sorted as a follow-up of #{f}).")
+        if target is t:
+            db.update_thread(t["id"], title=(d.get("title") or "")[:80] or "Untitled", size=d.get("size"))
+        upd = {"state": "discussing" if kind == "discuss" else "queued"}
+        if target is not t:
+            if target["state"] == "building":                     # picked up when that build finishes
+                upd = {}
+            elif target["review_state"] == "open":                # it isn't right yet: off the review list for now
+                upd["review_state"] = None
+        if upd:
+            db.update_thread(target["id"], **upd)
+        self.build_wake.set()
+
+    def discuss(self, t: dict) -> None:
+        p = self.project(t["project"])
+        self.status["chat"] = f"replying on #{t['id']}"
+        msgs = db.unseen_messages(t["id"]) if t["session_id"] else db.messages(t["id"])
+        prompt = f"Thread #{t['id']}: {t['title']}\n\n" + fmt_messages(msgs)
+        if p.notes:
+            prompt += "\n\nAbout this project:\n" + p.notes
+        model = self.cfg.models["discussion"]
+        r = self._record("discussion", t, p, model, lambda logfile: claude.run(
+            self.cfg, p, kind="discussion", prompt=prompt, system=prompt_file("discussion.md"), model=model,
+            session_id=t["session_id"], readonly=True, attachments=attachments_dir(p.slug), timeout_s=1800,
+            log_path=logfile))
+        if not r.ok:
+            self._chat_failed(t, r)
+            return
+        db.mark_seen(t["id"])
+        db.add_message(t["id"], "claude", claude.without_json(r.text))
+        ready = bool((r.data or {}).get("ready_to_build"))
+        db.update_thread(t["id"], session_id=r.session_id or t["session_id"],
+                         state="queued" if ready else "waiting", asked_by=None if ready else "discussion")
+        if ready:
+            self.build_wake.set()
+
+    def _chat_failed(self, t: dict, r: claude.Result) -> None:
+        if r.limit_hit:
+            self.chat_paused_until = self._limit_pause(r)
+            self.status["chat"] = f"paused by the usage limit until {fmt_time(self.chat_paused_until)}"
+        else:
+            self.backoff[t["id"]] = time.time() + 600
+            log.warning("chat run failed for #%s: %s", t["id"], r.error[:300])
+
+    # --- builds ------------------------------------------------------------------------------------------------------
+
+    def _reset_attempts_daily(self) -> None:
+        day = str(int(budget.day_start(self.cfg)))
+        if db.kv_get("attempts_day") != day:
+            with db.connect() as c:
+                c.execute("UPDATE threads SET attempts = 0")
+            db.kv_set("attempts_day", day)
+
+    def next_build(self) -> dict | None:
+        night = budget.in_night(self.cfg)
+        order = {s: i for i, s in enumerate(db.project_order())}
+        cands = [t for t in db.threads("state = 'queued'")
+                 if (night or t["now"]) and t["project"] in self.cfg.projects
+                 and t["attempts"] < self.cfg.container["deploy_attempts"]]
+        cands.sort(key=lambda t: (-t["resume"], order.get(t["project"], 99), t["created_at"]))
+        return cands[0] if cands else None
+
+    def build_step(self) -> bool:
+        self._reset_attempts_daily()
+        if time.time() < self.builds_paused_until:
+            self.status["gate"] = f"paused by the usage limit until {fmt_time(self.builds_paused_until)}"
+            return False
+        t = self.next_build()
+        if not t:
+            self.status["build"] = "idle"
+            return False
+        p = self.project(t["project"])
+        reading = budget.current(self.cfg, p)
+        ok, why = budget.may_start(self.cfg, reading, db.first_reading_since(budget.day_start(self.cfg)))
+        self.status["gate"] = why
+        if not ok:
+            self.build_wake.wait(600)
+            return False
+        with self.lock:
+            self.build(t)
+        return True
+
+    def build(self, t: dict) -> None:
+        p = self.project(t["project"])
+        self.status["build"] = f"building #{t['id']} ({p.slug})"
+        gitops.ensure_dev(p)
+        if gitops.has_changes(p) and not t["resume"]:
+            gitops.git(p, "stash", "push", "-q", "-u", "-m", f"idle-orphan-{int(time.time())}")
+            log.warning("%s had uncommitted changes before #%s; stashed them", p.slug, t["id"])
+        if t["stashed"]:
+            gitops.unstash(p, t["id"])
+            db.update_thread(t["id"], stashed=0)
+        db.update_thread(t["id"], state="building")
+
+        if t["resume"]:
+            msgs = db.unseen_messages(t["id"])
+            prompt = ("You were cut off before finishing (stopped by the time or usage limit, or a restart). The work "
+                      "so far is in /work. Carry on and finish the ticket.")
+            if msgs:
+                prompt += "\n\nNew since then:\n\n" + fmt_messages(msgs)
+        else:
+            msgs = db.unseen_messages(t["id"]) if t["session_id"] else db.messages(t["id"])
+            prompt = f"Thread #{t['id']}: {t['title']}\n\n" + fmt_messages(msgs)
+            if t["session_id"]:
+                prompt = "Build it now. " + prompt
+        r = self._build_run(t, p, prompt)
+
+        while True:
+            if not r.ok:
+                if r.limit_hit:
+                    self.builds_paused_until = self._limit_pause(r)
+                db.update_thread(t["id"], state="queued", resume=1, attempts=t["attempts"] + (not r.limit_hit),
+                                 session_id=r.session_id or t["session_id"])
+                db.add_message(t["id"], "idle", "Build stopped before finishing (" +
+                               ("usage limit" if r.limit_hit else r.error[:300]) + "); it carries on next time.")
+                return
+            t = db.thread(t["id"])
+            d = r.data or {}
+            if d.get("question"):
+                stashed = gitops.stash(p, t["id"])
+                db.add_message(t["id"], "claude", d["question"] + (f"\n\n(So far: {d['summary']})" if d.get("summary") else ""))
+                db.update_thread(t["id"], state="waiting", asked_by="build", stashed=int(stashed), resume=0)
+                return
+            summary = d.get("summary") or claude.without_json(r.text)[:300]
+            if not gitops.has_changes(p):
+                self._finish(t, summary, d.get("review_point"), changed=False)
+                return
+            sha = gitops.commit(p, t["id"], t["title"], summary)
+            db.add_commit(t["id"], p.slug, sha)
+            pushed, err = gitops.push(p, p.dev_branch)
+            if not pushed:
+                log.warning("push of %s failed: %s", p.dev_branch, err[:300])
+            self.status["build"] = f"deploying #{t['id']} ({p.slug})"
+            ok, out = gitops.deploy(p, sha)
+            if ok:
+                self._finish(t, summary, d.get("review_point"))
+                return
+            attempts = t["attempts"] + 1
+            db.update_thread(t["id"], attempts=attempts)
+            if attempts >= self.cfg.container["deploy_attempts"]:
+                db.update_thread(t["id"], state="queued", resume=1)
+                db.add_message(t["id"], "idle", f"Deploying failed {attempts} times tonight; trying again tomorrow.\n\n{out[-1500:]}")
+                return
+            self.status["build"] = f"building #{t['id']} ({p.slug}), fixing the deploy"
+            r = self._build_run(t, p, "Your change is committed, but deploying it failed. Fix the cause in /work "
+                                      "(idle-code commits and deploys again when you finish).\n\n" + out)
+
+    def _build_run(self, t: dict, p: Project, prompt: str) -> claude.Result:
+        system = prompt_file("build.md")
+        if p.notes:
+            system += "\n\n## About this project\n" + p.notes
+        model = self.cfg.models["build"]
+        r = self._record("build", t, p, model, lambda logfile: claude.run(
+            self.cfg, p, kind="build", prompt=prompt, system=system, model=model, session_id=t["session_id"],
+            attachments=attachments_dir(p.slug), timeout_s=int(self.cfg.container["run_timeout_min"]) * 60,
+            log_path=logfile))
+        db.mark_seen(t["id"])
+        if r.session_id:
+            db.update_thread(t["id"], session_id=r.session_id)
+            t["session_id"] = r.session_id
+        return r
+
+    def _finish(self, t: dict, summary: str, review_point: str | None, changed: bool = True) -> None:
+        """Done. Anything with a review point (new, or from an earlier attempt) goes (back) on the review list."""
+        db.add_message(t["id"], "claude", summary)
+        point = (review_point or "").strip() or None
+        if not point and t["review_point"] and changed:
+            point = t["review_point"]
+            if not point.endswith("(another attempt)"):
+                point += " (another attempt)"
+        review_state = "open" if point and changed else t["review_state"]
+        state = "queued" if db.unseen_messages(t["id"]) else "done"   # I wrote more while it was building
+        db.update_thread(t["id"], state=state, summary=summary, review_point=point or t["review_point"],
+                         review_state=review_state, resume=0, attempts=0, now=0)
+
+    # --- feedback boxes ----------------------------------------------------------------------------------------------
+
+    def feedback_step(self) -> bool:
+        """New notes from each project's in-app feedback box become tickets."""
+        for p in self.cfg.projects.values():
+            if not p.feedback.get("url"):
+                continue
+            try:
+                notes = fetch_feedback(p)
+            except Exception as e:
+                log.info("feedback for %s not reachable: %s", p.slug, e)
+                continue
+            key = f"feedback:{p.slug}"
+            last = db.kv_get(key)
+            top = max((n["id"] for n in notes), default=0)
+            if last is None:                     # first time: start from now, not from old notes
+                db.kv_set(key, str(top))
+                continue
+            for n in sorted((n for n in notes if n["id"] > int(last)), key=lambda n: n["id"]):
+                ctx = {"note": n["id"], "at": n.get("at"), "page": n.get("page")}
+                try:
+                    ctx.update(json.loads(n.get("context") or "{}"))
+                except (TypeError, json.JSONDecodeError):
+                    pass
+                self.new_ticket(p.slug, n["text"], {k: v for k, v in ctx.items() if v not in (None, "")})
+                db.kv_set(key, str(n["id"]))
+        return False
+
+    # --- my actions -------------------------------------------------------------------------------------------------
+
+    def new_ticket(self, project: str, text: str, context: dict | None = None,
+                   attachments: list[tuple[str, bytes]] | None = None) -> int:
+        tid = db.new_thread(project)
+        self.add_message(tid, text, context, attachments)
+        return tid
+
+    def add_message(self, thread_id: int, text: str, context: dict | None = None,
+                    attachments: list[tuple[str, bytes]] | None = None) -> None:
+        t = db.thread(thread_id)
+        mid = db.add_message(thread_id, "me", text, context)
+        if attachments:
+            folder = attachments_dir(t["project"]) / str(mid)
+            folder.mkdir(parents=True, exist_ok=True)
+            names = []
+            for name, data in attachments:
+                safe = Path(name).name or "file"
+                (folder / safe).write_bytes(data)
+                names.append(f"{mid}/{safe}")
+            with db.connect() as c:
+                c.execute("UPDATE messages SET attachments = ? WHERE id = ?", (json.dumps(names), mid))
+        if t["state"] == "waiting":
+            db.update_thread(thread_id, state="queued" if t["asked_by"] == "build" else "discussing", asked_by=None)
+        elif t["state"] == "done":
+            db.update_thread(thread_id, state="triage")
+        self.backoff.pop(thread_id, None)
+        self.chat_wake.set()
+        self.build_wake.set()
+
+    def close(self, thread_id: int) -> None:
+        db.update_thread(thread_id, state="done", asked_by=None)
+
+    def toggle_now(self, thread_id: int) -> None:
+        t = db.thread(thread_id)
+        db.update_thread(thread_id, now=0 if t["now"] else 1)
+        self.build_wake.set()
+
+    # --- review -----------------------------------------------------------------------------------------------------
+
+    def review_items(self) -> list[dict]:
+        return db.threads("state = 'done' AND review_state = 'open'")
+
+    def tick(self, thread_id: int) -> None:
+        db.update_thread(thread_id, review_state="passed")
+
+    def review_comment(self, thread_id: int, text: str) -> None:
+        db.add_message(thread_id, "me", "From my review — this isn't right yet: " + text)
+        db.update_thread(thread_id, review_state=None, state="queued")
+        self.build_wake.set()
+
+    def finish_review(self, project: str) -> dict:
+        """Copy approved work onto main, release, and put dev back on the Pi (SPEC.md §8)."""
+        p = self.project(project)
+        with self.lock:
+            ready = {t["id"] for t in db.threads(
+                "project = ? AND state = 'done' AND (review_state = 'passed' OR review_point IS NULL)", (project,))}
+            pending = [(c["thread_id"], c["sha"]) for c in db.commits("project = ? AND on_main = 0", (project,))
+                       if c["thread_id"] in ready]
+            if not pending:
+                return {"moved": [], "held": {}, "release": "", "redeploy": ""}
+            moved, held, release_out = gitops.to_main(p, pending)
+            with db.connect() as c:
+                for tid in moved:
+                    c.execute("UPDATE commits SET on_main = 1 WHERE thread_id = ?", (tid,))
+                    c.execute("UPDATE threads SET review_state = 'released' WHERE id = ? AND review_state = 'passed'",
+                              (tid,))
+            for tid, why in held.items():
+                db.add_message(tid, "idle", "Not copied to main in the review session: " + why)
+            redeploy = ""
+            if moved:
+                head = gitops.git(p, "rev-parse", "--short", "HEAD").stdout.strip()
+                steps = [s for s in p.deploy if not s.get("when")]
+                for s in steps:
+                    ok, out = gitops.sh(p, s["run"])
+                    redeploy += out
+                if p.check:
+                    ok, out = gitops.sh(p, p.check.replace("{sha}", head))
+                    redeploy += ("\ncheck ok" if ok else "\ncheck failed: " + out)
+            return {"moved": moved, "held": held, "release": release_out, "redeploy": redeploy[-2000:]}
+
+
+def env_value(p: Project, key: str) -> str | None:
+    f = p.path / ".env"
+    if not f.exists():
+        return None
+    for line in f.read_text().splitlines():
+        k, _, v = line.partition("=")
+        if k.strip() == key:
+            return v.strip().strip('"').strip("'")
+    return None
+
+
+def fetch_feedback(p: Project) -> list[dict]:
+    import urllib.request
+    req = urllib.request.Request(p.feedback["url"])
+    tok = env_value(p, p.feedback.get("token", "")) if p.feedback.get("token") else None
+    if tok:
+        req.add_header("Authorization", f"Bearer {tok}")
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read())
+
+
+def disk_note() -> str:
+    free = shutil.disk_usage(DATA_DIR).free / 1e9
+    return f"{free:.0f} GB free"

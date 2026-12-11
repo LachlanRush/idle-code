@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#15171a">
+  <title>idle code</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>idle code</h1>
+    <div id="usage" class="usage"></div>
+    <button id="review-btn" class="ghost">Review</button>
+  </header>
+  <main id="board" class="board"></main>
+
+  <section id="thread" class="sheet" hidden>
+    <div class="sheet-head">
+      <button class="ghost back" data-close>←</button>
+      <div><div id="t-title" class="t-title"></div><div id="t-meta" class="meta"></div></div>
+      <div class="actions"><button id="t-now" class="ghost"></button><button id="t-close" class="ghost">Close</button></div>
+    </div>
+    <div id="t-messages" class="messages"></div>
+    <form id="t-reply" class="composer">
+      <textarea name="text" rows="3" placeholder="Reply…"></textarea>
+      <div class="row"><label class="file">📎<input type="file" name="files" multiple></label><span class="files"></span>
+        <button type="submit">Send</button></div>
+    </form>
+  </section>
+
+  <section id="review" class="sheet" hidden>
+    <div class="sheet-head">
+      <button class="ghost back" data-close>←</button>
+      <div><div class="t-title">Review</div><div class="meta">Tick what works. Say what doesn't, and it goes back for another night.</div></div>
+    </div>
+    <div id="r-list" class="review-list"></div>
+  </section>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

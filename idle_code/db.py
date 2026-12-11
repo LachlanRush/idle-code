@@ -1,0 +1,251 @@
+"""The ticket store: one SQLite file (threads, messages, commits, runs, usage readings, project order)."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+from . import config
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects (slug TEXT PRIMARY KEY, priority INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS threads (
+  id INTEGER PRIMARY KEY,
+  project TEXT NOT NULL,
+  title TEXT NOT NULL DEFAULT '',
+  state TEXT NOT NULL,              -- triage | waiting | discussing | queued | building | done
+  now INTEGER NOT NULL DEFAULT 0,   -- build straight away, not only at night
+  session_id TEXT,                  -- the thread's Claude session, resumed by every run
+  size TEXT,                        -- S / M / L from triage (metrics only)
+  summary TEXT,                     -- Claude's last one-line summary
+  review_point TEXT,
+  review_state TEXT,                -- NULL | open | passed
+  resume INTEGER NOT NULL DEFAULT 0,-- a build was cut off (time or 5-hour limit): finish it first
+  stashed INTEGER NOT NULL DEFAULT 0,
+  asked_by TEXT,                    -- discussion | build: who is waiting for my reply
+  attempts INTEGER NOT NULL DEFAULT 0, -- failed deploys handed back to Claude, this night
+  created_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY,
+  thread_id INTEGER NOT NULL REFERENCES threads(id),
+  author TEXT NOT NULL,             -- me | claude | idle
+  text TEXT NOT NULL,
+  context TEXT,                     -- JSON (page, track… from a feedback box)
+  attachments TEXT,                 -- JSON list of stored file names
+  seen_by_claude INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS commits (
+  id INTEGER PRIMARY KEY,
+  thread_id INTEGER NOT NULL REFERENCES threads(id),
+  project TEXT NOT NULL,
+  sha TEXT NOT NULL,
+  on_main INTEGER NOT NULL DEFAULT 0,
+  created_at REAL NOT NULL
+);
+CREATE TABLE IF NOT EXISTS runs (
+  id INTEGER PRIMARY KEY,
+  thread_id INTEGER,
+  project TEXT NOT NULL,
+  kind TEXT NOT NULL,               -- triage | discussion | build | probe
+  model TEXT,
+  started_at REAL NOT NULL,
+  ended_at REAL,
+  seconds REAL,
+  five_before REAL, seven_before REAL, five_after REAL, seven_after REAL,
+  cost REAL, turns INTEGER, size TEXT,
+  outcome TEXT,
+  log TEXT
+);
+CREATE TABLE IF NOT EXISTS readings (
+  id INTEGER PRIMARY KEY,
+  at REAL NOT NULL,
+  five_hour REAL, seven_day REAL, five_resets REAL, seven_resets REAL,
+  status TEXT
+);
+CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT);
+"""
+
+
+def path() -> Path:
+    return config.DATA_DIR / "idle-code.db"
+
+
+@contextmanager
+def connect():
+    p = path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(p, timeout=30, isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA foreign_keys=ON")
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def init(projects: list[str]) -> None:
+    with connect() as c:
+        c.executescript(SCHEMA)
+        have = {r["slug"] for r in c.execute("SELECT slug FROM projects")}
+        top = c.execute("SELECT COALESCE(MAX(priority), -1) FROM projects").fetchone()[0]
+        for slug in projects:
+            if slug not in have:
+                top += 1
+                c.execute("INSERT INTO projects (slug, priority) VALUES (?, ?)", (slug, top))
+
+
+def now() -> float:
+    return time.time()
+
+
+# --- threads and messages -------------------------------------------------------------------------------------------
+
+def new_thread(project: str, state: str = "triage", title: str = "") -> int:
+    t = now()
+    with connect() as c:
+        return c.execute("INSERT INTO threads (project, title, state, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                         (project, title, state, t, t)).lastrowid
+
+
+def add_message(thread_id: int, author: str, text: str, context: dict | None = None,
+                attachments: list[str] | None = None, seen: bool = False) -> int:
+    with connect() as c:
+        mid = c.execute(
+            "INSERT INTO messages (thread_id, author, text, context, attachments, seen_by_claude, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (thread_id, author, text, json.dumps(context) if context else None,
+             json.dumps(attachments) if attachments else None, int(seen or author != "me"), now())).lastrowid
+        c.execute("UPDATE threads SET updated_at = ? WHERE id = ?", (now(), thread_id))
+        return mid
+
+
+def update_thread(thread_id: int, **fields) -> None:
+    if not fields:
+        return
+    fields["updated_at"] = now()
+    cols = ", ".join(f"{k} = ?" for k in fields)
+    with connect() as c:
+        c.execute(f"UPDATE threads SET {cols} WHERE id = ?", (*fields.values(), thread_id))
+
+
+def thread(thread_id: int) -> dict | None:
+    with connect() as c:
+        r = c.execute("SELECT * FROM threads WHERE id = ?", (thread_id,)).fetchone()
+        return dict(r) if r else None
+
+
+def threads(where: str = "1", args: tuple = ()) -> list[dict]:
+    with connect() as c:
+        return [dict(r) for r in c.execute(f"SELECT * FROM threads WHERE {where} ORDER BY created_at", args)]
+
+
+def messages(thread_id: int) -> list[dict]:
+    with connect() as c:
+        out = []
+        for r in c.execute("SELECT * FROM messages WHERE thread_id = ? ORDER BY id", (thread_id,)):
+            d = dict(r)
+            d["context"] = json.loads(d["context"]) if d["context"] else None
+            d["attachments"] = json.loads(d["attachments"]) if d["attachments"] else []
+            out.append(d)
+        return out
+
+
+def unseen_messages(thread_id: int) -> list[dict]:
+    return [m for m in messages(thread_id) if not m["seen_by_claude"]]
+
+
+def mark_seen(thread_id: int) -> None:
+    with connect() as c:
+        c.execute("UPDATE messages SET seen_by_claude = 1 WHERE thread_id = ?", (thread_id,))
+
+
+def move_messages(from_thread: int, to_thread: int) -> None:
+    with connect() as c:
+        c.execute("UPDATE messages SET thread_id = ? WHERE thread_id = ?", (to_thread, from_thread))
+        c.execute("DELETE FROM threads WHERE id = ?", (from_thread,))
+
+
+# --- commits, runs, readings, projects, kv --------------------------------------------------------------------------
+
+def add_commit(thread_id: int, project: str, sha: str) -> None:
+    with connect() as c:
+        c.execute("INSERT INTO commits (thread_id, project, sha, created_at) VALUES (?, ?, ?, ?)",
+                  (thread_id, project, sha, now()))
+
+
+def commits(where: str = "1", args: tuple = ()) -> list[dict]:
+    with connect() as c:
+        return [dict(r) for r in c.execute(f"SELECT * FROM commits WHERE {where} ORDER BY id", args)]
+
+
+def start_run(project: str, kind: str, thread_id: int | None, model: str, reading: dict | None, size: str | None,
+              log: str) -> int:
+    with connect() as c:
+        return c.execute(
+            "INSERT INTO runs (thread_id, project, kind, model, started_at, five_before, seven_before, size, log)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (thread_id, project, kind, model, now(), (reading or {}).get("five_hour"),
+             (reading or {}).get("seven_day"), size, log)).lastrowid
+
+
+def end_run(run_id: int, outcome: str, cost: float | None, turns: int | None, reading: dict | None) -> None:
+    t = now()
+    with connect() as c:
+        c.execute("UPDATE runs SET ended_at = ?, seconds = ? - started_at, outcome = ?, cost = ?, turns = ?,"
+                  " five_after = ?, seven_after = ? WHERE id = ?",
+                  (t, t, outcome, cost, turns, (reading or {}).get("five_hour"), (reading or {}).get("seven_day"),
+                   run_id))
+
+
+def runs(limit: int = 50) -> list[dict]:
+    with connect() as c:
+        return [dict(r) for r in c.execute("SELECT * FROM runs ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+def add_reading(r: dict) -> None:
+    with connect() as c:
+        c.execute("INSERT INTO readings (at, five_hour, seven_day, five_resets, seven_resets, status)"
+                  " VALUES (?, ?, ?, ?, ?, ?)",
+                  (r.get("at", now()), r.get("five_hour"), r.get("seven_day"), r.get("five_resets"),
+                   r.get("seven_resets"), r.get("status")))
+
+
+def last_reading() -> dict | None:
+    with connect() as c:
+        r = c.execute("SELECT * FROM readings ORDER BY at DESC LIMIT 1").fetchone()
+        return dict(r) if r else None
+
+
+def first_reading_since(t: float) -> dict | None:
+    with connect() as c:
+        r = c.execute("SELECT * FROM readings WHERE at >= ? ORDER BY at LIMIT 1", (t,)).fetchone()
+        return dict(r) if r else None
+
+
+def project_order() -> list[str]:
+    with connect() as c:
+        return [r["slug"] for r in c.execute("SELECT slug FROM projects ORDER BY priority")]
+
+
+def set_project_order(slugs: list[str]) -> None:
+    with connect() as c:
+        for i, s in enumerate(slugs):
+            c.execute("UPDATE projects SET priority = ? WHERE slug = ?", (i, s))
+
+
+def kv_get(key: str, default: str | None = None) -> str | None:
+    with connect() as c:
+        r = c.execute("SELECT value FROM kv WHERE key = ?", (key,)).fetchone()
+        return r["value"] if r else default
+
+
+def kv_set(key: str, value: str) -> None:
+    with connect() as c:
+        c.execute("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                  (key, value))

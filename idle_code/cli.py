@@ -1,0 +1,52 @@
+"""idle-code serve | probe | ticket <project> <text>"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import logging
+
+from . import budget, claude, config, db
+
+
+def serve(cfg: config.Config) -> None:
+    import uvicorn
+
+    from .engine import Engine
+    from .web import create_app
+
+    engine = Engine(cfg)
+    engine.start()
+    app = create_app(engine)
+
+    async def main():
+        servers = [uvicorn.Server(uvicorn.Config(app, host=h, port=cfg.port, log_level="warning")) for h in cfg.hosts]
+        await asyncio.gather(*(s.serve() for s in servers))
+
+    asyncio.run(main())
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(prog="idle-code")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("serve", help="Run the page and the scheduler")
+    sub.add_parser("probe", help="Read idle-code's account usage now")
+    t = sub.add_parser("ticket", help="Lodge a ticket from the command line")
+    t.add_argument("project")
+    t.add_argument("text")
+    args = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    cfg = config.load()
+    db.init(list(cfg.projects))
+    if args.cmd == "serve":
+        serve(cfg)
+    elif args.cmd == "probe":
+        p = next(iter(cfg.projects.values()))
+        r = claude.probe(cfg, p)
+        if r:
+            db.add_reading(r)
+        print(json.dumps({"reading": r, **budget.status(cfg)}, indent=2, default=str))
+    elif args.cmd == "ticket":
+        tid = db.new_thread(args.project)
+        db.add_message(tid, "me", args.text)
+        print(f"#{tid} lodged (picked up by the running service)")

@@ -1,0 +1,71 @@
+"""Settings: ~/.config/idle-code/config.toml (see config.example.toml)."""
+from __future__ import annotations
+
+import os
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parent.parent
+HOME_DIR = Path(os.environ.get("IDLE_CODE_HOME", "~/.config/idle-code")).expanduser()
+DATA_DIR = Path(os.environ.get("IDLE_CODE_DATA", "~/.local/share/idle-code")).expanduser()
+
+
+@dataclass
+class Project:
+    slug: str
+    short: str
+    path: Path
+    network: str
+    dev_branch: str = "dev"
+    main_branch: str = "main"
+    hide_files: list[str] = field(default_factory=list)
+    hide_dirs: list[str] = field(default_factory=list)
+    notes: str = ""
+    deploy: list[dict] = field(default_factory=list)
+    check: str = ""
+    release: str = ""
+    feedback: dict = field(default_factory=dict)   # the app's feedback box: {url, token = key in the project's .env}
+
+    @property
+    def env_file(self) -> Path:
+        return HOME_DIR / f"{self.slug}.env"
+
+
+@dataclass
+class Config:
+    port: int
+    hosts: list[str]
+    night_start: str
+    night_end: str
+    daily_share: float
+    buffer: float
+    five_hour_max: float
+    reading_max_age_s: int
+    models: dict[str, str]
+    container: dict
+    projects: dict[str, Project]
+
+    @property
+    def token_file(self) -> Path:
+        return HOME_DIR / "claude-token"
+
+
+def load(path: Path | None = None) -> Config:
+    path = path or HOME_DIR / "config.toml"
+    if not path.exists():
+        path = REPO / "config.example.toml"
+    raw = tomllib.loads(path.read_text())
+    projects = {}
+    for p in raw.get("projects", []):
+        p = dict(p)
+        p["path"] = Path(p["path"]).expanduser()
+        projects[p["slug"]] = Project(**p)
+    s, b = raw["schedule"], raw["budget"]
+    return Config(
+        port=raw["server"]["port"], hosts=raw["server"]["hosts"],
+        night_start=s["night_start"], night_end=s["night_end"],
+        daily_share=b["daily_share"], buffer=b["buffer"], five_hour_max=b["five_hour_max"],
+        reading_max_age_s=b.get("reading_max_age_s", 300),
+        models=raw["models"], container=raw["container"], projects=projects,
+    )

@@ -1,0 +1,60 @@
+# idle-code settings. The real file is ~/.config/idle-code/config.toml (outside this repository).
+# Secrets never go here: idle-code's Claude token is ~/.config/idle-code/claude-token, and each project's
+# "for Claude" secrets are ~/.config/idle-code/<project>.env (KEY=value lines, passed into its container).
+
+[server]
+port = 8780
+hosts = ["127.0.0.1", "100.68.159.86"]   # localhost and this PC's Tailscale address only
+
+[schedule]
+night_start = "22:00"     # builds run in the night window, or straight away when marked Now
+night_end = "08:00"       # also where one budget day ends and the next starts
+
+[budget]
+daily_share = 0.142857    # 1/7 of idle-code's account's weekly allowance per day
+buffer = 0.02             # a build starts only below daily_share - buffer
+five_hour_max = 0.90      # and only while the 5-hour window is below this
+reading_max_age_s = 300   # older readings are refreshed with a one-word probe
+
+[models]
+triage = "sonnet"
+discussion = "opus"
+build = "opus"
+probe = "haiku"
+
+[container]
+base_image = "idle-code/base:latest"
+memory = "16g"
+cpus = "8"
+pids = "4096"
+gpu = true
+kvm = true
+run_timeout_min = 90      # a build that runs longer is stopped and resumed next time
+deploy_attempts = 3       # a failed deploy goes back to Claude this many times per night
+
+[[projects]]
+slug = "music-hunter"
+short = "mh"                         # bridge idl-mh (setup/firewall.nft)
+path = "~/Projects/music-hunter"
+network = "idle-music-hunter"
+dev_branch = "dev"
+main_branch = "main"
+hide_files = [".env", "data/addon-options.yaml", "android/keystore.properties"]
+hide_dirs = ["secrets", ".venv"]
+notes = """
+- When you change android/, raise versionCode and versionName in android/app/build.gradle.kts, so the phone app updates.
+- The app's data on the Pi is the real data. To try the app here, run it with MUSIC_HUNTER_ROOT pointing at a scratch folder.
+"""
+# Run on this PC after each build's commit, in the project folder. "when" = only if a path with that prefix changed.
+deploy = [
+  { run = "uv sync -q", when = ["pyproject.toml", "uv.lock"] },
+  { run = "cd android && JAVA_HOME=~/Android/jdk ANDROID_HOME=~/Android/Sdk ./gradlew -q assembleRelease && cd .. && uv run music-hunter pi app", when = ["android/"] },
+  { run = "uv run music-hunter pi push" },
+  { run = "systemctl --user restart music-hunter-worker", when = ["src/", "pyproject.toml", "uv.lock"] },
+]
+# Must succeed after deploying; {sha} is the new commit's short id.
+check = "sleep 15; uv run music-hunter pi code | grep -q {sha}"
+# The app's feedback box: its notes become tickets. Polled from this PC; the token is read from the project's .env here.
+feedback = { url = "http://100.90.89.29:8765/api/admin/feedback", token = "WORKER_TOKEN" }
+# After a review session moved approved work to main (main checked out in a temporary worktree, which is the cwd).
+release = "{idle}/projects/music-hunter/release.sh"

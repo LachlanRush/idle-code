@@ -1,0 +1,154 @@
+"""The page (SPEC.md §12) and its API. Reached only on localhost and this PC's Tailscale address."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+from . import budget, db
+from .engine import Engine, attachments_dir
+
+STATIC = Path(__file__).parent / "static"
+
+
+def create_app(engine: Engine) -> FastAPI:
+    app = FastAPI(title="idle-code")
+    cfg = engine.cfg
+
+    def check_project(slug: str) -> None:
+        if slug not in cfg.projects:
+            raise HTTPException(404, f"No project {slug!r}")
+
+    def check_thread(tid: int) -> dict:
+        t = db.thread(tid)
+        if not t:
+            raise HTTPException(404, "No such thread")
+        return t
+
+    async def read_files(files: list[UploadFile] | None) -> list[tuple[str, bytes]]:
+        return [(f.filename or "file", await f.read()) for f in (files or []) if f.filename]
+
+    @app.get("/")
+    def index():
+        return FileResponse(STATIC / "index.html")
+
+    app.mount("/static", StaticFiles(directory=STATIC), name="static")
+
+    @app.get("/api/board")
+    def board():
+        order = [s for s in db.project_order() if s in cfg.projects]
+        open_threads = db.threads("state != 'done'")
+        cols = []
+        for slug in order:
+            items = []
+            for t in [t for t in open_threads if t["project"] == slug]:
+                msgs = db.messages(t["id"])
+                last = msgs[-1] if msgs else None
+                items.append({**{k: t[k] for k in ("id", "title", "state", "now", "resume", "updated_at")},
+                              "last": {"author": last["author"], "text": last["text"][:280]} if last else None})
+            rank = {"waiting": 0, "building": 1, "discussing": 2, "triage": 3, "queued": 4}
+            items.sort(key=lambda i: (rank.get(i["state"], 9), -i["updated_at"]))
+            cols.append({"slug": slug, "threads": items,
+                         "review": sum(1 for t in engine.review_items() if t["project"] == slug)})
+        return {"projects": cols, "usage": budget.status(cfg), "status": engine.status}
+
+    class Order(BaseModel):
+        slugs: list[str]
+
+    @app.post("/api/projects/order")
+    def set_order(body: Order):
+        db.set_project_order([s for s in body.slugs if s in cfg.projects])
+        return {"ok": True}
+
+    @app.post("/api/tickets")
+    async def new_ticket(project: str = Form(...), text: str = Form(...), context: str = Form(""),
+                         files: list[UploadFile] | None = File(None)):
+        """A new ticket: from the page, or from a project's in-app feedback box (context = JSON)."""
+        check_project(project)
+        if not text.strip():
+            raise HTTPException(400, "Empty ticket")
+        ctx = json.loads(context) if context else None
+        tid = engine.new_ticket(project, text.strip(), ctx, await read_files(files))
+        return {"id": tid}
+
+    @app.get("/api/threads/{tid}")
+    def get_thread(tid: int):
+        t = check_thread(tid)
+        return {"thread": t, "messages": db.messages(tid),
+                "commits": db.commits("thread_id = ?", (tid,))}
+
+    @app.post("/api/threads/{tid}/messages")
+    async def reply(tid: int, text: str = Form(...), files: list[UploadFile] | None = File(None)):
+        check_thread(tid)
+        if not text.strip():
+            raise HTTPException(400, "Empty message")
+        engine.add_message(tid, text.strip(), None, await read_files(files))
+        return {"ok": True}
+
+    @app.post("/api/threads/{tid}/now")
+    def now(tid: int):
+        check_thread(tid)
+        engine.toggle_now(tid)
+        return {"ok": True}
+
+    @app.post("/api/threads/{tid}/close")
+    def close(tid: int):
+        check_thread(tid)
+        engine.close(tid)
+        return {"ok": True}
+
+    @app.get("/api/review")
+    def review():
+        items = engine.review_items()
+        order = db.project_order()
+        out = {}
+        for t in sorted(items, key=lambda t: (order.index(t["project"]) if t["project"] in order else 99, t["id"])):
+            out.setdefault(t["project"], []).append(
+                {"id": t["id"], "title": t["title"], "point": t["review_point"], "summary": t["summary"]})
+        ready = {}
+        for slug in cfg.projects:
+            done = {t["id"] for t in db.threads("project = ? AND state = 'done' AND (review_state = 'passed'"
+                                                " OR review_point IS NULL)", (slug,))}
+            ready[slug] = len({c["thread_id"] for c in db.commits("project = ? AND on_main = 0", (slug,))
+                               if c["thread_id"] in done})
+        return {"projects": out, "ready_for_main": ready}
+
+    @app.post("/api/review/{tid}/tick")
+    def tick(tid: int):
+        check_thread(tid)
+        engine.tick(tid)
+        return {"ok": True}
+
+    class Comment(BaseModel):
+        text: str
+
+    @app.post("/api/review/{tid}/comment")
+    def comment(tid: int, body: Comment):
+        check_thread(tid)
+        if not body.text.strip():
+            raise HTTPException(400, "Empty comment")
+        engine.review_comment(tid, body.text.strip())
+        return {"ok": True}
+
+    @app.post("/api/review/finish/{project}")
+    def finish(project: str):
+        check_project(project)
+        return engine.finish_review(project)
+
+    @app.get("/attachments/{project}/{mid}/{name}")
+    def attachment(project: str, mid: int, name: str):
+        check_project(project)
+        f = attachments_dir(project) / str(mid) / Path(name).name
+        if not f.is_file():
+            raise HTTPException(404)
+        return FileResponse(f)
+
+    @app.get("/api/runs")
+    def runs():
+        return db.runs(100)
+
+    return app

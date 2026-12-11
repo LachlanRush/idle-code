@@ -1,0 +1,15 @@
+[Unit]
+Description=idle-code: tickets per project, worked by Claude in each project's container
+After=network-online.target docker.service tailscaled.service
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=%h/Projects/idle-code
+ExecStart=%h/Projects/idle-code/.venv/bin/idle-code serve
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=20
+
+[Install]
+WantedBy=default.target
