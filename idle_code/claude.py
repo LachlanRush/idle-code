@@ -124,6 +124,7 @@ def docker_args(cfg: Config, p: Project, name: str, image: str, run_dir: Path, *
     args = ["docker", "run", "--rm", "--name", name, "--network", p.network,
             "--memory", c["memory"], "--cpus", str(c["cpus"]), "--pids-limit", str(c["pids"]),
             "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "UV_PROJECT_ENVIRONMENT=/home/claude/venv",
+            "-e", "NODE_PATH=/usr/lib/node_modules",   # so require('playwright') finds the global install
             "-v", f"{p.path}:/work" + (":ro" if readonly else "")]
     if hardware and c.get("gpu"):
         args += ["--gpus", "all"]

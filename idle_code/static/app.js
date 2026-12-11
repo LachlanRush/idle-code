@@ -1,5 +1,5 @@
 // idle code: three panes. Open tickets (Claude is waiting on me) on the left, the selected chat in the middle,
-// Queued tickets (waiting to build, or running) on the right. A new ticket sits in Open while it's sorted. The address says what's open: #/project[/id|/new].
+// Queued tickets (being checked, waiting to build, or running) on the right. A new ticket sits in Open while it's checked. The address says what's open: #/project[/id|/new].
 // Sending: Enter sends (Build: for tonight), Ctrl+Enter = now, Shift+Enter = new line.
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
@@ -93,16 +93,16 @@ function item(t, sel, arrived) {
   const open = isOpen(t);
   const sub = open ? plain(lastBy(t, "claude")?.text) || t.ask : t.ask || plain(lastBy(t, "me")?.text);
   const subLine = t.title || lastBy(t, "claude") ? sub : "";   // untitled, unanswered: the title is already my words
-  const status = t.state === "building" ? "Running" : t.state === "discussing" ? "Thinking" : t.state === "triage" ? (t.title ? "Checking" : "Reading") : "";
+  const status = t.state === "building" ? "Running" : t.state === "discussing" ? "Thinking" : t.state === "triage" ? "Checking" : "";
   const canNow = !open && !t.now && t.state === "queued";
   const canClose = t.state !== "building" && t.state !== "discussing";
-  return `<div class="item ${t.id === sel ? "on" : ""} ${arrived ? "arrived" : ""} ${canNow || canClose ? "has-acts" : ""}" data-open="${t.id}" role="button" tabindex="0">
+  return `<div class="item ${t.id === sel ? "on" : ""} ${arrived ? "arrived" : ""}" data-open="${t.id}" role="button" tabindex="0">
       <div class="item-title"><span class="t">${esc(titleOf(t))}</span>
-        ${status ? `<span class="status"><span class="pulse"></span>${status}</span>` : ""}</div>
+        ${status ? `<span class="status"><span class="pulse"></span>${status}</span>` : ""}
+        ${canNow || canClose ? `<span class="acts">
+          ${canNow ? `<button class="act" data-now="${t.id}" title="Run now">${I.bolt}</button>` : ""}
+          ${canClose ? `<button class="act" data-close="${t.id}" title="Close">${I.x}</button>` : ""}</span>` : ""}</div>
       ${subLine ? `<div class="item-sub">${esc(subLine)}</div>` : ""}
-      ${canNow || canClose ? `<div class="acts">
-        ${canNow ? `<button class="act" data-now="${t.id}" title="Run now">${I.bolt}</button>` : ""}
-        ${canClose ? `<button class="act" data-close="${t.id}" title="Close">${I.x}</button>` : ""}</div>` : ""}
     </div>`;
 }
 
@@ -143,7 +143,7 @@ function renderThread(p, t) {
     const sameThread = prevId === String(t.id);
     const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 60;
     const tail = t.state === "discussing" ? `<div class="thinking"><span class="spark">✳</span>Thinking…</div>`
-      : t.state === "triage" ? `<div class="thinking"><span class="spark">✳</span>${t.title ? "Checking there's enough to build…" : "Reading it…"}</div>` : "";
+      : t.state === "triage" ? `<div class="thinking"><span class="spark">✳</span>Checking…</div>` : "";
     msgs.innerHTML = `<div class="messages-inner">${t.messages.map((m) => message(m, p.slug, sameThread && m.id > +prevLast)).join("")}${tail}</div>`;
     msgs.dataset.sig = sig;
     scroll = !sameThread || atBottom || toBottom;
@@ -243,7 +243,7 @@ function render() {
   if (!p) { $("#open-list").innerHTML = `<div class="empty-list">No projects</div>`; return; }
 
   const t = findThread(p, sel);
-  if (sel != null && !t) { go(slug); return; }   // closed or finished: back to a new ticket
+  if (sel != null && !t) { follow(slug, sel); return; }
   $("#layout").classList.toggle("chat", chat);
   $("#new-btn").classList.toggle("on", !t);
 
@@ -255,6 +255,13 @@ function render() {
   seenQueued = new Set(p.pending.map((x) => x.id));
 
   renderThread(p, t);
+}
+
+// The selected ticket left the board: joined to another one (follow it there), or closed / finished (back to New).
+async function follow(slug, id) {
+  let to = null;
+  try { to = (await api(`/api/threads/${id}`)).thread.merged_into; } catch {}
+  if (where().sel === id) to ? go(slug, to) : go(slug);
 }
 
 function grow(ta) { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 280) + "px"; }
@@ -384,7 +391,7 @@ loadBoard();
 // Every 10 s; every 2 s while something is being answered or sorted, so Plan mode feels like a chat.
 let lastPoll = 0;
 setInterval(() => {
-  const busy = board?.projects.some((p) => p.answered.some((t) => t.state === "discussing" || t.state === "triage"));
+  const busy = board?.projects.some((p) => [...p.answered, ...p.pending].some((t) => t.state === "discussing" || t.state === "triage"));
   if (document.hidden || Date.now() - lastPoll < (busy ? 2000 : 10000)) return;
   lastPoll = Date.now();
   loadBoard();

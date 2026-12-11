@@ -34,6 +34,8 @@ def setup(tmp_path, monkeypatch):
     def fake_run(cfg, p, *, kind, prompt, **kw):
         step = script.pop(0)
         assert step["kind"] == kind, (step["kind"], kind)
+        if "check" in step:
+            step["check"](prompt)
         if "edit" in step:
             step["edit"](repo)
         return claude.Result(ok=True, text="done", data=step["data"], session_id=step.get("session", "s1"))
@@ -112,7 +114,7 @@ def test_follow_up_joins_thread_and_dependent_work_is_held(setup):
     c = e.new_ticket("demo", "the blue is too dark")
     script.append({"kind": "triage", "data": {"title": "x", "follow_up_of": a}})
     e.chat_step()
-    assert db.thread(c) is None
+    assert (db.thread(c)["state"], db.thread(c)["merged_into"]) == ("merged", a)   # kept, pointing where it went
     assert db.thread(a)["state"] == "queued" and db.thread(a)["review_state"] is None
     script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = lightblue  # label\n"),
                    "data": {"reply": "Lighter", "review_point": None}})
@@ -288,8 +290,55 @@ def test_build_without_enough_is_knocked_back_to_open(setup):
     e.chat_step(); e.chat_step()
     e.build_it(tid, now=True)
     assert db.thread(tid)["state"] == "triage"
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    col = TestClient(web.create_app(e)).get("/api/board").json()["projects"][0]
+    assert [t["id"] for t in col["pending"]] == [tid]                   # checked on the Queued side
     script.append({"kind": "triage", "data": {"kind": "ask", "question": "Which colours should the theme have?"}})
     e.chat_step()
     t = db.thread(tid)
     assert (t["state"], t["mode"], t["now"], t["title"]) == ("waiting", "ask", 0, "Themes")
     assert db.messages(tid)[-1]["text"] == "Which colours should the theme have?"
+
+
+def test_message_sent_while_building_gets_its_own_run(setup, monkeypatch):
+    """An addition that arrives during a build (typed in, or sorted as a follow-up) isn't lost when the run ends."""
+    e, repo, origin, script = setup
+    tid = e.new_ticket("demo", "make it blue", now=True)
+    script.append({"kind": "triage", "data": {"kind": "build", "title": "Blue"}})
+    e.chat_step()
+
+    def edit(r):
+        (r / "app.txt").write_text("colour = blue\n")
+        e.add_message(tid, "and make it bold too")                     # arrives mid-run
+    script.append({"kind": "build", "edit": edit, "data": {"reply": "Blue.", "review_point": None}})
+    e.build_step()
+    t = db.thread(tid)
+    assert t["state"] == "queued", t["state"]                           # goes again for the addition
+    assert [m["text"] for m in db.unseen_messages(tid)] == ["and make it bold too"]
+
+
+def test_runs_say_which_mode_when_the_session_was_the_other_one(setup):
+    """A build that continues a Plan chat's session is told it's a build (and which block to end with), and the other
+    way round, so a review point isn't lost and a Plan answer doesn't try to build."""
+    e, repo, origin, script = setup
+    tid = e.new_ticket("demo", "how could we theme it?")
+    script.append({"kind": "triage", "data": {"kind": "ask", "title": "Themes"}})
+    script.append({"kind": "ask", "session": "s1", "data": {"reply": "A colours table."}})
+    e.chat_step(); e.chat_step()
+    e.build_it(tid, now=True)
+    script.append({"kind": "triage", "data": {"kind": "build"}})
+    e.chat_step()
+    script.append({"kind": "build", "check": lambda pr: assert_in(engine.BUILD_NOW, pr),
+                   "edit": lambda r: (r / "app.txt").write_text("colour = red\ntheme = 1\n"),
+                   "data": {"reply": "Themed.", "finished": True, "review_point": "Themes look right"}})
+    e.build_step()
+    assert db.thread(tid)["review_point"] == "Themes look right"
+    e.add_message(tid, "x")                                          # back to Plan: told it's a Plan run
+    db.update_thread(tid, mode="ask", state="discussing")
+    script.append({"kind": "ask", "check": lambda pr: assert_in(engine.PLAN_NOW, pr), "data": {"reply": "ok"}})
+    e.chat_step()
+
+
+def assert_in(part, whole):
+    assert part in whole

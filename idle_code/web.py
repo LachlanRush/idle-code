@@ -58,7 +58,7 @@ def create_app(engine: Engine) -> FastAPI:
     @app.get("/api/board")
     def board():
         order = [s for s in db.project_order() if s in cfg.projects]
-        open_threads = db.threads("state != 'done'")
+        open_threads = db.threads("state NOT IN ('done', 'merged')")
         review = engine.review_items()
         cols = []
         for slug in order:
@@ -67,7 +67,10 @@ def create_app(engine: Engine) -> FastAPI:
                 item = {**{k: t[k] for k in ("id", "title", "ask", "mode", "state", "now", "resume", "created_at", "updated_at")},
                         "messages": [{k: m[k] for k in ("id", "author", "text", "details", "attachments", "created_at")}
                                      for m in db.messages(t["id"])]}
-                (answered if t["state"] in ("waiting", "discussing", "triage") else pending).append(item)
+                # A new ticket is read in Open (most become chats); one submitted for build is checked in Queued,
+                # and bounces back to Open if there isn't enough to go on.
+                is_open = t["state"] in ("waiting", "discussing") or (t["state"] == "triage" and not t["title"])
+                (answered if is_open else pending).append(item)
             pending.sort(key=lambda i: (i["state"] != "building", not i["now"], i["created_at"]))
             answered.sort(key=lambda i: -i["updated_at"])
             cols.append({"slug": slug, "pending": pending, "answered": answered,

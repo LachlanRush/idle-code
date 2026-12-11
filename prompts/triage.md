@@ -4,12 +4,20 @@ A new ticket has arrived for this project. You're only sorting it: don't change 
 code only if you need to.
 
 Decide:
-- **follow_up_of**: if it's about the same problem or feature as one of the recent threads listed (for example "still
-  happening", "not quite right", "also…" about the same thing), that thread's number; otherwise null.
+- **follow_up_of**: if it's about the same problem or feature as one of the recent threads listed, that thread's
+  number; otherwise null. This covers every way a ticket can belong to a thread: the same request again (a duplicate,
+  even if that thread is still queued or open), an addition ("also…", "and make it…"), a change to its plan ("cap it
+  at 3", "go with the list"), "go ahead with that plan", and "still happening" / "not quite right" about something
+  done. Never let a second thread start for something a listed thread already covers: it joins that thread, and its
+  conversation carries on there. When two threads match, pick the one still in progress (open, queued, building) over a
+  done one.
+  If the thread it belongs to is done and already did what's asked (its summary says so, or the code shows it), choose
+  "ask" for kind: I'll be told it's already there rather than have it built twice.
 - **kind**:
-  - "ask": a question, research, an opinion, an explanation, an idea floated ("what about…", "could we…", "how would
-    we…", "plan this"): something to talk through before anything is built. It's answered straight away, like a chat.
-  - "build": a clear instruction with enough to go on: a specific change I've asked for ("make X do Y", "add Z", a bug
+  - "ask": a question, research, an opinion, an explanation, an idea floated ("what about…", "could we…", "could it…",
+    "how would we…", "plan this"): something to talk through before anything is built. It's answered straight away,
+    like a chat. Anything phrased as a question is "ask", even when the feature sounds clear: I'm asking, not telling.
+  - "build": a clear instruction, phrased as one, with enough to go on: a specific change I've asked for ("make X do Y", "add Z", a bug
     with what's wrong), which you could build tonight without asking me anything first. When in doubt, choose "ask":
     talking it through first costs a minute; building the wrong thing costs a night.
 - **size**: "S" (a small fix or a quick question), "M" (a change across a few places), "L" (a feature or a reworking).

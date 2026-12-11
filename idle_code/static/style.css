@@ -88,18 +88,16 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .item.on { background: var(--sel); }
 .item-title { display: flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 550; color: var(--text);
   white-space: nowrap; overflow: hidden; }
-.item-title .t { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.item-title .t { flex: 1; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .item-sub { margin-top: 2px; font-size: 12.5px; color: var(--dim); line-height: 1.4; display: -webkit-box;
   -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
 .item .status { flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600;
-  color: var(--text-2); margin-left: auto; padding-left: 4px; }
+  color: var(--text-2); padding-left: 4px; }
 .pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--brand); animation: pulse 1.4s ease-in-out infinite; }
 @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.75); } }
-.item .acts { position: absolute; top: 6px; right: 6px; display: flex; gap: 2px; opacity: 0; transition: opacity .12s;
-}
-.item:hover .acts, .item.on .acts { opacity: 1; }
-.item.has-acts:hover .status, .item.has-acts.on .status { visibility: hidden; }
-.item.has-acts:hover .item-title, .item.has-acts.on .item-title { padding-right: 52px; }
+/* ⚡ and ✕ sit in the title row, after the status, so "Checking" or "Running" stays visible. */
+.item .acts { display: none; gap: 2px; margin: -4px -5px -4px 0; flex-shrink: 0; }
+.item:hover .acts, .item.on .acts { display: flex; }
 .act { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: var(--dim); }
 .act:hover { background: var(--sel); color: var(--text); }
 .act svg { width: 14px; height: 14px; }
@@ -252,8 +250,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   .app:has(.layout.chat) .topbar { display: none; }
   .thread-head { padding: 8px 10px; padding-top: max(8px, env(safe-area-inset-top)); }
   .thread-head .back { display: grid; }
-  .item .acts { opacity: 1; background: none; }
-  .item.has-acts .status { display: none; }
+  .item .acts { display: flex; }
   .messages-inner { padding: 20px 16px 14px; }
   .msg.claude { font-size: 16px; }
   .dock { padding: 0 10px 10px; padding-bottom: max(10px, env(safe-area-inset-bottom)); }

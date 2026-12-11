@@ -15,7 +15,7 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install
     && rm -rf /var/lib/apt/lists/*
 
 # Headless Chromium for checking pages (Playwright), with its system libraries; browsers in /opt/ms-playwright.
-ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright NODE_PATH=/usr/lib/node_modules
 RUN npm install -g playwright@1 && playwright install --with-deps chromium && chmod -R a+rX /opt/ms-playwright \
     && rm -rf /var/lib/apt/lists/*
 

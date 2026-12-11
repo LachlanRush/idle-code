@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS threads (
   title TEXT NOT NULL DEFAULT '',   -- the main idea, at most 5 words
   ask TEXT,                         -- what I'm asking for now, one line (my latest request in the thread)
   mode TEXT NOT NULL DEFAULT 'build', -- ask: messages are answered straight away, read-only | build: changes, tonight or now
-  state TEXT NOT NULL,              -- triage | discussing (ask mode, being answered) | queued | building | waiting (answered) | done
+  state TEXT NOT NULL,              -- triage | discussing (ask mode, being answered) | queued | building | waiting (answered) | done | merged
+  merged_into INTEGER,              -- merged: sorted as part of this thread, its messages moved there
   now INTEGER NOT NULL DEFAULT 0,   -- build straight away, not only at night
   session_id TEXT,                  -- the thread's Claude session, resumed by every run
   size TEXT,                        -- S / M / L from triage (metrics only)
@@ -102,6 +103,8 @@ def init(projects: list[str]) -> None:
             c.execute("ALTER TABLE threads ADD COLUMN ask TEXT")
         if "mode" not in cols:
             c.execute("ALTER TABLE threads ADD COLUMN mode TEXT NOT NULL DEFAULT 'build'")
+        if "merged_into" not in cols:
+            c.execute("ALTER TABLE threads ADD COLUMN merged_into INTEGER")
         have = {r["slug"] for r in c.execute("SELECT slug FROM projects")}
         top = c.execute("SELECT COALESCE(MAX(priority), -1) FROM projects").fetchone()[0]
         for slug in projects:
@@ -170,15 +173,20 @@ def unseen_messages(thread_id: int) -> list[dict]:
     return [m for m in messages(thread_id) if not m["seen_by_claude"]]
 
 
-def mark_seen(thread_id: int) -> None:
+def mark_seen(thread_id: int, up_to: int | None = None) -> None:
+    """Messages Claude has been given. up_to: the last message id that existed when its run started, so anything
+    that arrived during the run stays unseen and gets a run of its own."""
     with connect() as c:
-        c.execute("UPDATE messages SET seen_by_claude = 1 WHERE thread_id = ?", (thread_id,))
+        c.execute("UPDATE messages SET seen_by_claude = 1 WHERE thread_id = ? AND id <= ?",
+                  (thread_id, up_to if up_to is not None else 2**62))
 
 
 def move_messages(from_thread: int, to_thread: int) -> None:
     with connect() as c:
         c.execute("UPDATE messages SET thread_id = ? WHERE thread_id = ?", (to_thread, from_thread))
-        c.execute("DELETE FROM threads WHERE id = ?", (from_thread,))
+        # Kept, pointing at where it went (the page follows it there), so its number is never reused.
+        c.execute("UPDATE threads SET state = 'merged', merged_into = ?, updated_at = ? WHERE id = ?",
+                  (to_thread, now(), from_thread))
 
 
 # --- commits, runs, readings, projects, kv --------------------------------------------------------------------------

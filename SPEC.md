@@ -77,7 +77,15 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
   - **ask** (a question, research, an opinion, a plan) or **build** (a change);
   - a title (at most 5 words) and the ask (one line);
   - size: S / M / L (for metrics only).
-- A follow-up resumes thread #N's Claude session, so it knows what was tried before.
+- A follow-up is anything that belongs to a thread: the same request again (a duplicate, even of one still queued), an
+  addition, a change to its plan, "go ahead with that plan", or "still not right" about something done. It joins that
+  thread (its messages move there; the new ticket is kept as `merged`, pointing at it, and the page follows it there)
+  and resumes thread #N's Claude session, so it knows what was tried before. Asking again for something a done thread
+  already did is answered ("it's already there"), not built twice.
+- An addition that arrives while its thread is building gets a run of its own straight after: a run only counts as
+  seen the messages that existed when it started.
+- A run that continues the other mode's session is told which mode it's in (a build after a Plan chat ends with the
+  build block, so its review point isn't lost; a Plan answer after a build doesn't try to build).
 - If sorting misses a link, Claude still sees the earlier commit in `dev`'s history.
 
 ## 6. Replies
@@ -242,15 +250,16 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
   Review (greyed out when there's nothing to check). No usage line, no keyboard hints, no header over the chat.
 - **Open** (left): tickets waiting on me. Each shows its **title** (the main idea, at most 5 words, set by sorting) and
   the first lines of what Claude is asking. **+ New** opens an empty chat: "What's next for <project>?", with no Plan / Build
-  switch: sorting decides. While it's sorted the new ticket sits in Open ("Reading it…"). A question, an idea or
+  switch: sorting decides. While it's sorted the new ticket sits in Open ("Checking…"). A question, an idea or
   anything loose becomes a Plan chat, answered straight away; only a clear instruction I could leave overnight (enough to
   build without asking me anything) moves to Queued. When unsure, sorting picks Plan.
 - **Chat** (middle): the selected ticket. My messages in bubbles, Claude's replies as plain text, shown in full (they're
   written as short as they can be, so nothing is tucked away). Under it the message box ("Reply…" in either mode), with
   📎, the **Plan / Build** switch and ➤. Plan: answered straight away, read-only. Build: sent to be built, text
   optional. Every time something is submitted for build (Build here, a review comment, a new ticket) the sorting model
-  checks once that there's enough to build it without asking me anything: yes, it moves to Queued and stays selected
-  there; no, it stays in Open in Plan, with what it still needs from me. A queued ticket isn't checked again. **Enter** sends (Build: tonight), **Ctrl+Enter** = now,
+  checks once that there's enough to build it without asking me anything. It moves to Queued straight away, marked
+  "Checking"; if there isn't enough, it bounces back to Open in Plan, with what it still needs from me. A queued ticket
+  isn't checked again. (A new ticket is checked in Open instead, since most become chats.) **Enter** sends (Build: tonight), **Ctrl+Enter** = now,
   **Shift+Enter** = new line.
 - **Queued** (right): tickets waiting to build or running, in the same look as Open, with ⚡ (run now;
   gone once it will run now) and ✕ (throw away). Selected, its chat stays usable: a line above the message box says

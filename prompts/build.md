@@ -23,7 +23,10 @@ send: a change to make, a bug, or a question to answer.
 - Keep going until it's done. If something fails, fix it. Stop and ask only when a real decision is needed that you
   can't reasonably make yourself, and give your recommendation.
 - Verify changes: run the project's tests. For anything visible, run the app locally and check it in headless
-  Chromium (Playwright) at phone size (412×915) and desktop size, and look at the screenshots yourself.
+  Chromium at phone size (412×915) and desktop size, and look at the screenshots yourself. It's already installed:
+  Playwright for Node (`require('playwright')` works from any script; `playwright screenshot --viewport-size=412,915
+  <url> shot.png` from the shell), with Chromium in /opt/ms-playwright. Don't skip this because a browser seems
+  missing: it's there.
 
 ## Finish with
 A final message ending in this JSON block, and nothing after it:

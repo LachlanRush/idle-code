@@ -24,6 +24,14 @@ def attachments_dir(project: str) -> Path:
     return DATA_DIR / "attachments" / project
 
 
+BUILD_NOW = ("This is a build run now (not Plan): make the change, verify it, and end with the build JSON block from "
+             "your instructions, with all four keys: ask, reply, finished, review_point.\n\n")
+PLAN_NOW = ("This is a Plan run now (not a build): answer or plan, read-only, and end with the Plan JSON block from "
+            "your instructions (ask, reply). Don't apologise for not building: I switch to Build when I'm ready.\n\n")
+STATE_WORDS = {"waiting": "open, waiting on me", "discussing": "open, being answered", "queued": "queued to build",
+               "building": "building now", "triage": "just arrived", "done": "done"}
+
+
 def fmt_time(t: float) -> str:
     return dt.datetime.fromtimestamp(t).strftime("%Y-%m-%d %H:%M")
 
@@ -125,7 +133,8 @@ class Engine:
         p = self.project(t["project"])
         self.status["chat"] = f"answering #{t['id']}"
         msgs = db.unseen_messages(t["id"]) if t["session_id"] else db.messages(t["id"])
-        prompt = (f"Thread #{t['id']}: {t['title']}\n\n" if not t["session_id"] else "") + fmt_messages(msgs)
+        # The session may be a build's: say plainly that this is Plan, so it answers instead of trying to build.
+        prompt = (f"Thread #{t['id']}: {t['title']}\n\n" if not t["session_id"] else PLAN_NOW) + fmt_messages(msgs)
         if p.notes:
             prompt += "\n\nAbout this project:\n" + p.notes
         model = self.cfg.models.get("ask", self.cfg.models["build"])
@@ -154,8 +163,10 @@ class Engine:
         self.status["chat"] = f"sorting #{t['id']}"
         if t["title"]:                            # not a new ticket: one under way, submitted for build
             return self.ready_check(t)
-        recent = db.threads("project = ? AND id != ? AND updated_at > ?", (p.slug, t["id"], time.time() - 30 * 86400))
-        lines = [f"- #{r['id']} [{r['state']}] {r['title']}" + (f" — {r['summary']}" if r["summary"] else "")
+        recent = db.threads("project = ? AND id != ? AND state != 'merged' AND updated_at > ?",
+                            (p.slug, t["id"], time.time() - 30 * 86400))
+        lines = [f"- #{r['id']} [{STATE_WORDS.get(r['state'], r['state'])}] {r['title']}"
+                 + (f" — asked: {r['ask']}" if r["ask"] else "") + (f" — {r['summary']}" if r["summary"] else "")
                  + (f" (review point: {r['review_point']})" if r["review_point"] else "") for r in recent[-20:]]
         prompt = ("The new ticket:\n\n" + fmt_messages(db.unseen_messages(t["id"])) + "\n\nRecent threads in this "
                   "project:\n" + ("\n".join(lines) if lines else "(none)"))
@@ -279,7 +290,9 @@ class Engine:
                 prompt += "\n\nNew since then:\n\n" + fmt_messages(msgs)
         else:
             if t["session_id"]:
-                prompt = "New in this thread since your last reply:\n\n" + fmt_messages(db.unseen_messages(t["id"]))
+                # The session may be a Plan chat's: say plainly that this is a build, and which block ends it.
+                prompt = (BUILD_NOW + "New in this thread since your last reply:\n\n"
+                          + fmt_messages(db.unseen_messages(t["id"])))
             else:
                 prompt = f"Thread #{t['id']}: {t['title']}\n\n" + fmt_messages(db.messages(t["id"]))
         r = self._build_run(t, p, prompt)
@@ -333,11 +346,12 @@ class Engine:
         if p.notes:
             system += "\n\n## About this project\n" + p.notes
         model = self.cfg.models["build"]
+        given = max((m["id"] for m in db.messages(t["id"])), default=0)   # what this run is given
         r = self._record("build", t, p, model, lambda logfile: claude.run(
             self.cfg, p, kind="build", prompt=prompt, system=system, model=model, session_id=t["session_id"],
             attachments=attachments_dir(p.slug), timeout_s=int(self.cfg.container["run_timeout_min"]) * 60,
             log_path=logfile))
-        db.mark_seen(t["id"])
+        db.mark_seen(t["id"], up_to=given)
         if r.session_id:
             db.update_thread(t["id"], session_id=r.session_id)
             t["session_id"] = r.session_id
