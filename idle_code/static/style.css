@@ -55,7 +55,11 @@ label.file input { display: none; }
 .card .send .row button { padding: 4px 12px; font-size: 13px; margin-left: auto; }
 .empty { color: var(--dim); font-size: 13px; padding: 6px 0; }
 
-.msg { overflow-wrap: anywhere; }
+.thread { display: flex; flex-direction: column; gap: 8px; overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: transparent transparent; }
+.thread:hover { scrollbar-color: var(--line) transparent; }
+.thread.more { mask-image: linear-gradient(to bottom, transparent 0, #000 14px); }
+.msg { overflow-wrap: anywhere; flex-shrink: 0; }
 .msg .who { font-size: 11px; color: var(--dim); }
 .msg .body { white-space: pre-wrap; }
 .msg.me .body { color: #c9cfd4; }

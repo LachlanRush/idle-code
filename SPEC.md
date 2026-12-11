@@ -225,8 +225,8 @@ The idle-code page is reachable only over Tailscale.
 ## 12. Page
 
 - A tab per project, in my priority order (‹ › moves the current tab). The tab shows how many tickets are answered.
-- In a tab: a new-ticket box with attachments, then two columns: **Pending** and **Answered**. A card shows the latest
-  exchange; earlier messages are behind "Earlier".
+- In a tab: a new-ticket box with attachments, then two columns: **Answered** (left) and **Pending** (right). A card
+  shows its last 2 messages; scroll up inside the card for earlier ones.
 - Sending: **Enter** = tonight, **Ctrl+Enter** = now, **Shift+Enter** = new line. Pending cards have ⚡ (run now) and ✕
   (close); answered cards have a reply box and **Close**.
 - The review list (§8).
