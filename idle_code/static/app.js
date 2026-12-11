@@ -51,7 +51,10 @@ function card(t, project) {
       ${!open && !t.now && t.state !== "building" ? `<button class="icon" data-now="${t.id}" title="Run now">⚡</button>` : ""}
       ${!open && t.state !== "building" ? `<button class="icon" data-close="${t.id}" title="Throw away">✕</button>` : ""}
     </div>`;
-  const body = !open ? "" : answering ? `<div class="reply thinking">Thinking…</div>` : reply ? `<div class="reply"><div class="body">${md(reply.text)}</div></div>` : "";
+  const thinking = `<div class="reply thinking">Thinking…</div>`;
+  const body = !open ? ""
+    : asking ? chat(t, answering ? thinking : "")                // ask mode: the whole conversation, like a chat
+    : answering ? thinking : reply ? `<div class="reply"><div class="body">${md(reply.text)}</div></div>` : "";
   const form = !open ? "" : `
     <form class="send" data-thread="${t.id}" data-key="t${t.id}">
       <textarea name="text" rows="1" placeholder="${asking ? "Ask · Enter to send" : "Reply · Enter: tonight · Ctrl+Enter: now"}"></textarea>
@@ -59,8 +62,25 @@ function card(t, project) {
         ${asking ? `<button type="button" class="ghost" data-close="${t.id}" title="Nothing to build: take it off the board">Resolve</button>`
                  : `<button type="button" data-build="${t.id}" title="Build what we've discussed, tonight">Build</button>`}</div>
     </form>`;
-  return `<div class="card ${t.state}">${head}${ask ? `<div class="ask">${esc(ask)}</div>` : ""}${body}${form}</div>`;
+  const askLine = ask && !(open && asking) ? `<div class="ask">${esc(ask)}</div>` : "";
+  return `<div class="card ${t.state}">${head}${askLine}${body}${form}</div>`;
 }
+
+// Ask mode: my messages in bubbles on the right, Claude's replies as plain text, newest at the bottom.
+const chatScroll = {};   // thread id → distance from the bottom, kept across refreshes
+function chat(t, tail) {
+  const items = t.messages.map((m) => m.author === "me" ? `<div class="bubble me"><div class="body">${md(m.text)}</div></div>`
+    : m.author === "claude" ? `<div class="bubble claude"><div class="body">${md(m.text)}</div></div>`
+    : `<div class="bubble idle">${esc(m.text)}</div>`).join("");
+  return `<div class="chat" data-id="${t.id}">${items}${tail}</div>`;
+}
+function placeChats() {
+  document.querySelectorAll(".chat").forEach((c) => { c.scrollTop = c.scrollHeight - c.clientHeight - (chatScroll[c.dataset.id] || 0); });
+}
+document.addEventListener("scroll", (e) => {
+  const c = e.target;
+  if (c.classList?.contains("chat")) chatScroll[c.dataset.id] = c.scrollHeight - c.clientHeight - c.scrollTop;
+}, true);
 
 function saveForms() {
   const s = {drafts: {}, focus: null};
@@ -110,6 +130,7 @@ function render() {
         ${p.pending.map((t) => card(t, p.slug)).join("") || `<div class="empty">Nothing waiting</div>`}</section>
     </div>`;
   restoreForms(saved);
+  placeChats();
 }
 
 function grow(ta) { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight + 2, 300) + "px"; }
@@ -120,7 +141,7 @@ async function send(form, now) {
   if (now) fd.append("now", "true");
   ta.disabled = true;
   try {
-    if (form.dataset.thread) { await post(`/api/threads/${form.dataset.thread}/messages`, fd); }
+    if (form.dataset.thread) { await post(`/api/threads/${form.dataset.thread}/messages`, fd); delete chatScroll[form.dataset.thread]; }
     else { fd.append("project", tab); await post("/api/tickets", fd); }
     form.reset(); ta.style.height = ""; $(".files", form).textContent = "";
     ta.disabled = false; ta.blur();
