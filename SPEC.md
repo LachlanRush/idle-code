@@ -72,8 +72,8 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
 
 ## 6. Replies
 
-- Everything Claude writes to me is about 4 sentences of core information: no headings, no source lists. I ask in the
-  thread if I want more.
+- Each reply from Claude is a **summary** (1–3 short sentences, ending with anything it needs from me) and optional
+  **details**: condensed facts as short lines, no fluff, behind **More** on the card.
 - A reply in a thread resumes the same Claude session.
 
 ## 7. Runs

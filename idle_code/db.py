@@ -33,7 +33,8 @@ CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY,
   thread_id INTEGER NOT NULL REFERENCES threads(id),
   author TEXT NOT NULL,             -- me | claude | idle
-  text TEXT NOT NULL,
+  text TEXT NOT NULL,               -- for Claude's replies: the summary I see first
+  details TEXT,                     -- Claude's condensed facts behind the summary, shown on request
   context TEXT,                     -- JSON (page, track… from a feedback box)
   attachments TEXT,                 -- JSON list of stored file names
   seen_by_claude INTEGER NOT NULL DEFAULT 0,
@@ -92,6 +93,8 @@ def connect():
 def init(projects: list[str]) -> None:
     with connect() as c:
         c.executescript(SCHEMA)
+        if "details" not in {r["name"] for r in c.execute("PRAGMA table_info(messages)")}:
+            c.execute("ALTER TABLE messages ADD COLUMN details TEXT")
         have = {r["slug"] for r in c.execute("SELECT slug FROM projects")}
         top = c.execute("SELECT COALESCE(MAX(priority), -1) FROM projects").fetchone()[0]
         for slug in projects:
@@ -114,12 +117,12 @@ def new_thread(project: str, state: str = "triage", title: str = "") -> int:
 
 
 def add_message(thread_id: int, author: str, text: str, context: dict | None = None,
-                attachments: list[str] | None = None, seen: bool = False) -> int:
+                attachments: list[str] | None = None, seen: bool = False, details: str | None = None) -> int:
     with connect() as c:
         mid = c.execute(
-            "INSERT INTO messages (thread_id, author, text, context, attachments, seen_by_claude, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (thread_id, author, text, json.dumps(context) if context else None,
+            "INSERT INTO messages (thread_id, author, text, details, context, attachments, seen_by_claude, created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (thread_id, author, text, details or None, json.dumps(context) if context else None,
              json.dumps(attachments) if attachments else None, int(seen or author != "me"), now())).lastrowid
         c.execute("UPDATE threads SET updated_at = ? WHERE id = ?", (now(), thread_id))
         return mid

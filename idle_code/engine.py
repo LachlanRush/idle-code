@@ -35,7 +35,7 @@ def fmt_messages(msgs: list[dict]) -> str:
         head = f"{who}, {fmt_time(m['created_at'])}"
         if m["context"]:
             head += " — sent from the app's feedback box: " + ", ".join(f"{k}={v}" for k, v in m["context"].items())
-        body = m["text"]
+        body = m["text"] + (f"\n\n{m['details']}" if m.get("details") else "")
         if m["attachments"]:
             body += "\nAttachments: " + ", ".join(f"/idle-attachments/{a}" for a in m["attachments"])
         out.append(f"### {head}\n{body}")
@@ -234,15 +234,16 @@ class Engine:
                 return
             t = db.thread(t["id"])
             d = r.data or {}
-            reply = (d.get("reply") or claude.without_json(r.text)).strip()[:6000] or "(no reply)"
+            reply = (d.get("summary") or d.get("reply") or claude.without_json(r.text)).strip()[:2000] or "(no reply)"
+            details = (d.get("details") or "").strip()[:8000]
             if d.get("finished") is False:                    # it needs my decision: park the work so far
                 stashed = gitops.stash(p, t["id"])
-                db.add_message(t["id"], "claude", reply)
+                db.add_message(t["id"], "claude", reply, details=details)
                 db.update_thread(t["id"], stashed=int(stashed), resume=0, summary=reply[:300],
                                  **self._after_run(t))
                 return
             if not gitops.has_changes(p):                     # an answer, or nothing needed changing
-                self._finish(t, reply, d.get("review_point"), changed=False)
+                self._finish(t, reply, d.get("review_point"), changed=False, details=details)
                 return
             sha = gitops.commit(p, t["id"], t["title"], reply)
             db.add_commit(t["id"], p.slug, sha)
@@ -252,7 +253,7 @@ class Engine:
             self.status["build"] = f"deploying #{t['id']} ({p.slug})"
             ok, out = gitops.deploy(p, sha)
             if ok:
-                self._finish(t, reply, d.get("review_point"))
+                self._finish(t, reply, d.get("review_point"), details=details)
                 return
             attempts = t["attempts"] + 1
             db.update_thread(t["id"], attempts=attempts)
@@ -283,9 +284,9 @@ class Engine:
         """Messages I sent while it ran go in a next run (with the 'now' they were sent with); otherwise it's answered."""
         return {"state": "queued"} if db.unseen_messages(t["id"]) else {"state": "waiting", "now": 0}
 
-    def _finish(self, t: dict, summary: str, review_point: str | None, changed: bool = True) -> None:
+    def _finish(self, t: dict, summary: str, review_point: str | None, changed: bool = True, details: str = "") -> None:
         """Answered. Anything with a review point (new, or from an earlier attempt) goes (back) on the review list."""
-        db.add_message(t["id"], "claude", summary)
+        db.add_message(t["id"], "claude", summary, details=details)
         point = (review_point or "").strip() or None
         if not point and t["review_point"] and changed:
             point = t["review_point"]

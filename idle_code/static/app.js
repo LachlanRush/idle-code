@@ -4,6 +4,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 let board = null, tab = localStorage.getItem("tab");
 const expanded = new Set();   // tickets showing their earlier messages
+const more = new Set();       // replies showing their details
 
 async function api(path, opts = {}) {
   const r = await fetch(path, opts);
@@ -42,7 +43,11 @@ function msg(m, project) {
   const when = new Date(m.created_at * 1000).toLocaleString("en-AU", {dateStyle: "short", timeStyle: "short"});
   const files = (m.attachments || []).map((a) =>
     `<a class="file-link" href="/attachments/${esc(project)}/${esc(a)}" target="_blank">📎 ${esc(a.split("/").pop())}</a>`).join("");
-  return `<div class="msg ${m.author}"><div class="who">${who} · ${when}</div><div class="body">${md(m.text)}</div>${files}</div>`;
+  const open = more.has(m.id);
+  const details = !m.details ? "" : open
+    ? `<div class="details body">${md(m.details)}</div><button class="link" data-details="${m.id}">Less</button>`
+    : `<button class="link" data-details="${m.id}">More</button>`;
+  return `<div class="msg ${m.author}"><div class="who">${who} · ${when}</div><div class="body">${md(m.text)}</div>${details}${files}</div>`;
 }
 
 // What a card shows: the latest exchange. The rest is behind "Earlier".
@@ -70,7 +75,7 @@ function card(t, project) {
       ${pending && !t.now && t.state !== "building" ? `<button class="icon" data-now="${t.id}" title="Run now">⚡</button>` : ""}
       ${pending && t.state !== "building" ? `<button class="icon" data-close="${t.id}" title="Close">✕</button>` : ""}
     </div>`;
-  const more = earlier.length ? `<button class="link" data-more="${t.id}">${open ? "Hide earlier" : `Earlier (${earlier.length})`}</button>` : "";
+  const older = earlier.length ? `<button class="link" data-more="${t.id}">${open ? "Hide earlier" : `Earlier (${earlier.length})`}</button>` : "";
   const history = open ? earlier.map((m) => msg(m, project)).join("") : "";
   const reply = pending ? "" : `
     <form class="send" data-thread="${t.id}" data-key="t${t.id}">
@@ -78,7 +83,7 @@ function card(t, project) {
       <div class="row"><label class="file">📎<input type="file" name="files" multiple></label><span class="files"></span>
         <button type="button" class="ghost" data-close="${t.id}">Close</button></div>
     </form>`;
-  return `<div class="card ${t.state}">${head}${more}${history}${shown.map((m) => msg(m, project)).join("")}${reply}</div>`;
+  return `<div class="card ${t.state}">${head}${older}${history}${shown.map((m) => msg(m, project)).join("")}${reply}</div>`;
 }
 
 function saveForms() {
@@ -182,6 +187,7 @@ document.addEventListener("click", async (e) => {
   }
   if (el("[data-now]")) { await post(`/api/threads/${el("[data-now]").dataset.now}/now`); return loadBoard(); }
   if (el("button[data-close]")) { await post(`/api/threads/${el("button[data-close]").dataset.close}/close`); return loadBoard(); }
+  if (el("[data-details]")) { const id = +el("[data-details]").dataset.details; more.has(id) ? more.delete(id) : more.add(id); return render(); }
   if (el("[data-more]")) { const id = +el("[data-more]").dataset.more; expanded.has(id) ? expanded.delete(id) : expanded.add(id); return render(); }
   if (el("#review-btn")) { $("#review").hidden = false; return loadReview(); }
   if (el(".back")) { $("#review").hidden = true; return loadBoard(); }

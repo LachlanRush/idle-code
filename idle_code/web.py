@@ -48,7 +48,7 @@ def create_app(engine: Engine) -> FastAPI:
             pending, answered = [], []
             for t in [t for t in open_threads if t["project"] == slug]:
                 item = {**{k: t[k] for k in ("id", "title", "state", "now", "resume", "created_at", "updated_at")},
-                        "messages": [{k: m[k] for k in ("author", "text", "attachments", "created_at")}
+                        "messages": [{k: m[k] for k in ("id", "author", "text", "details", "attachments", "created_at")}
                                      for m in db.messages(t["id"])]}
                 (answered if t["state"] == "waiting" else pending).append(item)
             pending.sort(key=lambda i: (i["state"] != "building", not i["now"], i["created_at"]))

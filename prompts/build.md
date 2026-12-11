@@ -29,13 +29,16 @@ send: a change to make, a bug, or a question to answer.
 A final message ending in this JSON block, and nothing after it:
 
 ```json
-{"reply": "<all I'll read: your answer, what you changed, or the decision you need from me>",
+{"summary": "<what I see first: the answer, what you changed, or the decision you need from me>",
+ "details": "<the facts behind it, for when I want more, or null>",
  "finished": true,
  "review_point": "<one short line I can check by hand on my phone, or null>"}
 ```
 
-- **reply**: about 4 sentences of core information, plain Australian English. No headings, no lists of sources; I'll
-  ask if I want more. I may be on my phone.
+- **summary**: 1–3 short sentences, the core only. If you need something from me, end with it.
+- **details**: condensed facts, no fluff: short "- " lines (options and why, what you checked, numbers, files changed,
+  key links). No introductions, no restating the summary, no headings. Null if the summary says it all.
+- Plain Australian English throughout. I may be on my phone.
 - **finished**: false only when you stopped to ask me something; your work so far is kept for when I answer.
 - **review_point**: give one for every change I can see or hear in the app (layout, wording, behaviour of controls,
   audio, timing), even if you've checked it with screenshots: I want to try those myself. None for backend changes
