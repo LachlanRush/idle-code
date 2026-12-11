@@ -186,17 +186,3 @@ def test_ask_mode_answers_straight_away_then_build_sends_it(setup, monkeypatch):
                    "data": {"reply": "Added a dark table.", "review_point": "Dark looks right"}})
     assert e.build_step()
     assert db.thread(tid)["state"] == "done" and [i["id"] for i in e.review_items()] == [tid]
-
-
-def test_saying_build_it_in_ask_mode_queues_a_build(setup):
-    e, repo, origin, script = setup
-    tid = e.new_ticket("demo", "should it be blue?")
-    script.append({"kind": "triage", "data": {"kind": "ask", "title": "Blue?"}})
-    e.chat_step()
-    script.append({"kind": "ask", "data": {"reply": "Yes, blue suits it."}})
-    e.chat_step()
-    e.add_message(tid, "build it then")
-    script.append({"kind": "ask", "data": {"reply": "Making it blue tonight.", "build": True}})
-    e.chat_step()
-    t = db.thread(tid)
-    assert t["mode"] == "build" and t["state"] == "queued" and t["now"] == 0

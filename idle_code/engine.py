@@ -144,10 +144,7 @@ class Engine:
         upd = {"session_id": r.session_id or t["session_id"]}
         if (d.get("ask") or "").strip():
             upd["ask"] = d["ask"].strip()[:200]
-        if d.get("build") is True:                # I said "go ahead": same as pressing Build
-            upd |= {"mode": "build", "state": "queued", "now": 0}
-            self.build_wake.set()
-        elif not db.unseen_messages(t["id"]):
+        if not db.unseen_messages(t["id"]):
             upd["state"] = "waiting"
         db.update_thread(t["id"], **upd)
 
