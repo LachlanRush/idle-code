@@ -135,6 +135,12 @@ def create_app(engine: Engine) -> FastAPI:
         engine.review_comment(tid, body.text.strip())
         return {"ok": True}
 
+    @app.post("/api/review/done")
+    def review_done():
+        """Closing the review list: move ready work to main and release, for every project, in the background."""
+        engine.finish_review_all()
+        return {"ok": True}
+
     @app.post("/api/review/finish/{project}")
     def finish(project: str):
         check_project(project)

@@ -138,18 +138,15 @@ async function send(form, now) {
 
 async function loadReview() {
   const d = await api("/api/review");
-  const slugs = [...new Set([...Object.keys(d.projects), ...Object.keys(d.ready_for_main).filter((s) => d.ready_for_main[s])])];
+  const slugs = Object.keys(d.projects);
   $("#r-list").innerHTML = slugs.length ? slugs.map((slug) => `
-    <div data-project="${esc(slug)}">
-      <h3><span>${esc(slug)}</span>
-        ${d.ready_for_main[slug] ? `<button class="finish" data-project="${esc(slug)}">Move ${d.ready_for_main[slug]} to main</button>` : ""}</h3>
-      ${(d.projects[slug] || []).map((p) => `<div class="point" data-id="${p.id}">
-        <div class="line"><div class="text">${esc(p.point)}<div class="sub">#${p.id} ${esc(p.title)}</div></div>
+    <div>
+      <h3><span>${esc(slug)}</span></h3>
+      ${d.projects[slug].map((p) => `<div class="point" data-id="${p.id}">
+        <div class="line"><div class="text">${esc(p.point)}<div class="sub">${esc(p.title)}</div></div>
           <button class="tick" title="Works">✓</button><button class="ghost no" title="Not right">✗</button></div>
-        <form hidden><input type="text" placeholder="What isn't right?"><button>Send</button></form></div>`).join("")
-        || `<div class="meta">Nothing to check. Approved and backend work is ready for main.</div>`}
-      <div class="result"></div>
-    </div>`).join("") : `<div class="empty">Nothing to review</div>`;
+        <form hidden><input type="text" placeholder="What isn't right?"><button>Send</button></form></div>`).join("")}
+    </div>`).join("") : `<div class="empty">Nothing to check</div>`;
 }
 
 document.addEventListener("keydown", (e) => {
@@ -173,22 +170,11 @@ document.addEventListener("click", async (e) => {
   if (el("button[data-close]")) { await post(`/api/threads/${el("button[data-close]").dataset.close}/close`); return loadBoard(); }
   if (el("[data-details]")) { const id = +el("[data-details]").dataset.details; more.has(id) ? more.delete(id) : more.add(id); return render(); }
   if (el("#review-btn")) { $("#review").hidden = false; return loadReview(); }
-  if (el(".back")) { $("#review").hidden = true; return loadBoard(); }
+  // Done: close the list; ticked and backend work moves to main and is released in the background.
+  if (el("#review-done")) { $("#review").hidden = true; post("/api/review/done").catch(() => {}); return loadBoard(); }
   const pt = el(".point");
   if (pt && el(".tick")) { await post(`/api/review/${pt.dataset.id}/tick`); return loadReview(); }
   if (pt && el(".no")) { const f = $("form", pt); f.hidden = false; $("input", f).focus(); return; }
-  const fin = el(".finish");
-  if (fin) {
-    fin.disabled = true; fin.textContent = "Moving to main…";
-    const box = $(".result", fin.closest("[data-project]"));
-    try {
-      const r = await post(`/api/review/finish/${fin.dataset.project}`);
-      box.textContent = `Moved to main: ${r.moved.map((i) => "#" + i).join(", ") || "nothing"}`
-        + Object.entries(r.held).map(([i, why]) => `\nHeld back #${i}: ${why}`).join("")
-        + (r.release ? `\n\nRelease:\n${r.release.trim()}` : "");
-    } catch (err) { box.textContent = "Failed: " + err.message; }
-    fin.remove();
-  }
 });
 
 document.addEventListener("submit", async (e) => {

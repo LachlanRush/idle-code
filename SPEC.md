@@ -102,13 +102,13 @@ Whenever I like, I open the review list: open review points, grouped by project,
 - **Tick** a point: it passed.
 - **Comment** on a point: it goes back into the same thread as a new message, and the thread is queued again. When the fix
   is done, the point returns, marked as another attempt.
-- **Finish review**: idle-code copies (`git cherry-pick`) onto `main`, in the order they were made on `dev`, every
+- **Done** closes the list. In the background, idle-code then copies (`git cherry-pick`) onto `main`, in the order they were made on `dev`, every
   thread's commits where:
   - its review point is ticked, or it never had one; and
   - every commit applies cleanly.
 
   Anything else stays on `dev` only. A thread whose commits depend on a thread that wasn't approved won't apply cleanly,
-  so it waits too, shown as "waiting on #N".
+  so it waits too; the reason goes into that thread.
 - Then idle-code runs the project's **release** command (if it has one), and **deploy dev** again so I keep using the
   unapproved changes too.
 

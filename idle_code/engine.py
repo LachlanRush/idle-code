@@ -391,6 +391,17 @@ class Engine:
         db.update_thread(thread_id, review_state=None, state="queued")
         self.build_wake.set()
 
+    def finish_review_all(self) -> None:
+        def go():
+            for slug in self.cfg.projects:
+                try:
+                    res = self.finish_review(slug)
+                    if res["moved"]:
+                        log.info("%s: moved %s to main. %s", slug, res["moved"], res["release"][-500:])
+                except Exception:
+                    log.exception("moving %s to main failed", slug)
+        threading.Thread(target=go, daemon=True, name="to-main").start()
+
     def finish_review(self, project: str) -> dict:
         """Copy approved work onto main, release, and put dev back on the Pi (SPEC.md §8)."""
         p = self.project(project)

@@ -68,7 +68,7 @@ label.file input { display: none; }
 .sheet[hidden] { display: none; }
 .sheet-head { display: flex; gap: 10px; align-items: center; padding: 10px 14px;
   padding-top: max(10px, env(safe-area-inset-top)); border-bottom: 1px solid var(--line); }
-.sheet-head > div:nth-child(2) { flex: 1; min-width: 0; }
+.sheet-head > div:first-child { flex: 1; min-width: 0; }
 .t-title { font-weight: 650; }
 .meta { color: var(--dim); font-size: 13px; }
 
