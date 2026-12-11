@@ -53,14 +53,15 @@ New → Sorting ─┬→ ask:   Answering (straight away) → Open ⇄ Answerin
 Open, Build button → Waiting
 ```
 
-- Every thread has a **mode**, shown as an **Ask / Build** switch on open cards:
-  - **Ask**: like a chat. Each message is answered straight away, any time of day, read-only. For questions,
-    research and plan-only tickets. The card shows the conversation in a fixed-height chat box (scroll inside it for earlier messages): my messages in bubbles on the
-    right, Claude's replies as plain text, newest at the bottom.
-  - **Build**: changes. Enter sends for tonight; Ctrl+Enter (or ⚡ on the card) runs it now. The card shows only the title, the ask and the
-    latest reply.
-- **Open**: Claude has answered, or a build needs my decision. It stays until I act: in Ask mode, **Resolve** takes it
-  off the board (nothing to build); in Build mode, **Build** sends the conversation to be built tonight.
+- Every thread has a **mode**, switched with **Plan / Build** next to the send arrow on open cards. Open cards look
+  the same in both modes: the conversation in a fixed-height chat box (scroll inside it for earlier messages), my
+  messages in bubbles on the right, Claude's replies as plain text.
+  - **Plan**: like a chat. Each message is answered straight away, any time of day, by Claude in plan mode with the
+    project read-only. For questions, research and plan-only tickets.
+  - **Build**: sending (➤ or Enter) sends it to be built tonight; Ctrl+Enter or Ctrl+➤ runs it now, and ⚡ on a
+    waiting card does the same. A message is optional: what was planned is enough.
+- **Open**: Claude has answered, or a build needs my decision. It stays until I send it to be built or press
+  **Resolve** (nothing more to do: off the board).
 - A finished change closes itself: its review point (if any) is on the review list, which is where I check it worked.
   Something only I can do (unlock the phone, export a file) is a reply like any other, with attachments.
 - Failing isn't a state. Claude keeps working until it's done; it asks only when a real decision is needed.
@@ -239,9 +240,9 @@ The idle-code page is reachable only over Tailscale.
 - In a tab: a new-ticket box with attachments, then two columns: **Open** (left) and **Waiting** (right). A card
   shows a **title** (the main idea, at most 5 words, set by sorting), the **ask** (what I'm asking now, one line: my
   words when I reply, summed up by the next run), and on open cards Claude's latest reply under a divider.
-- Sending: in Ask mode **Enter** sends and it's answered straight away; in Build mode **Enter** = tonight,
+- Sending: in Plan mode **Enter** sends and it's answered straight away; in Build mode **Enter** = tonight,
   **Ctrl+Enter** = now. **Shift+Enter** = new line. Waiting cards show only "Running" when one is running, and have ⚡ (run now; gone once it will run now) and ✕
-  (throw away); open cards have the Ask / Build switch, a reply box, and **Resolve** or **Build**.
+  (throw away); open cards have the chat, a message box, **Resolve**, the Plan / Build switch and ➤.
 - The review list (§8).
 - A small usage line: today's weekly-share use, 5-hour use, and what's running.
 

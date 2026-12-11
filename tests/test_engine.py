@@ -186,3 +186,19 @@ def test_ask_mode_answers_straight_away_then_build_sends_it(setup, monkeypatch):
                    "data": {"reply": "Added a dark table.", "review_point": "Dark looks right"}})
     assert e.build_step()
     assert db.thread(tid)["state"] == "done" and [i["id"] for i in e.review_items()] == [tid]
+
+
+def test_api_request_bodies(setup):
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    e, repo, origin, script = setup
+    c = TestClient(web.create_app(e))
+    tid = e.new_ticket("demo", "hi")
+    assert c.post(f"/api/threads/{tid}/mode", json={"mode": "ask"}).status_code == 200
+    assert db.thread(tid)["mode"] == "ask"
+    assert c.post("/api/projects/order", json={"slugs": ["demo"]}).status_code == 200
+    db.update_thread(tid, state="waiting", review_point="x", review_state="open")
+    assert c.post(f"/api/review/{tid}/comment", json={"text": "not right"}).status_code == 200
+    db.update_thread(tid, state="waiting", mode="build")
+    assert c.post(f"/api/threads/{tid}/build", json={"now": True}).status_code == 200
+    assert db.thread(tid)["state"] == "queued" and db.thread(tid)["now"] == 1

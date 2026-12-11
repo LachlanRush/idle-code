@@ -47,26 +47,25 @@ function card(t, project) {
   const head = `<div class="top">
       <span class="title">${esc(title)}</span>
       ${t.state === "building" || answering ? `<span class="chip building">Running</span>` : ""}
-      ${open ? `<span class="switch" data-id="${t.id}"><button class="${asking ? "on" : ""}" data-mode="ask">Ask</button><button class="${asking ? "" : "on"}" data-mode="build">Build</button></span>` : ""}
       ${!open && !t.now && t.state !== "building" ? `<button class="icon" data-now="${t.id}" title="Run now">⚡</button>` : ""}
       ${!open && t.state !== "building" ? `<button class="icon" data-close="${t.id}" title="Throw away">✕</button>` : ""}
     </div>`;
-  const thinking = `<div class="reply thinking">Thinking…</div>`;
-  const body = !open ? ""
-    : asking ? chat(t, answering ? thinking : "")                // ask mode: the whole conversation, like a chat
-    : answering ? thinking : reply ? `<div class="reply"><div class="body">${md(reply.text)}</div></div>` : "";
+  // Open cards look the same in both modes: the chat, and a message box with the Plan / Build switch by the send arrow.
+  // Plan: answered straight away, read-only. Build: sent to be built (Enter or ➤: tonight, Ctrl: now), text optional.
+  const body = !open ? "" : chat(t, answering ? `<div class="reply thinking">Thinking…</div>` : "");
   const form = !open ? "" : `
-    <form class="send" data-thread="${t.id}" data-key="t${t.id}">
-      <textarea name="text" rows="1" placeholder="${asking ? "Ask · Enter to send" : "Reply · Enter: tonight · Ctrl+Enter: now"}"></textarea>
+    <form class="send" data-thread="${t.id}" data-key="t${t.id}" data-mode="${asking ? "ask" : "build"}">
+      <textarea name="text" rows="1" placeholder="${asking ? "Message · Enter to send" : "Optional message · builds tonight (Ctrl: now)"}"></textarea>
       <div class="row"><label class="file">📎<input type="file" name="files" multiple></label><span class="files"></span>
-        ${asking ? `<button type="button" class="ghost" data-close="${t.id}" title="Nothing to build: take it off the board">Resolve</button>`
-                 : `<button type="button" data-build="${t.id}" title="Build what we've discussed, tonight">Build</button>`}</div>
+        <button type="button" class="ghost small" data-close="${t.id}" title="Nothing more to do: take it off the board">Resolve</button>
+        <span class="switch" data-id="${t.id}"><button type="button" class="${asking ? "on" : ""}" data-mode="ask">Plan</button><button type="button" class="${asking ? "" : "on"}" data-mode="build">Build</button></span>
+        <button type="button" class="send-btn" title="${asking ? "Send" : "Send to build (Ctrl: now)"}">➤</button></div>
     </form>`;
-  const askLine = ask && !(open && asking) ? `<div class="ask">${esc(ask)}</div>` : "";
+  const askLine = ask && !open ? `<div class="ask">${esc(ask)}</div>` : "";
   return `<div class="card ${t.state}">${head}${askLine}${body}${form}</div>`;
 }
 
-// Ask mode: my messages in bubbles on the right, Claude's replies as plain text, newest at the bottom.
+// The chat: my messages in bubbles on the right, Claude's replies as plain text, newest at the bottom.
 const chatScroll = {};   // thread id → distance from the bottom, kept across refreshes
 function chat(t, tail) {
   const items = t.messages.map((m) => m.author === "me" ? `<div class="bubble me"><div class="body">${md(m.text)}</div></div>`
@@ -137,7 +136,14 @@ function grow(ta) { ta.style.height = "auto"; ta.style.height = Math.min(ta.scro
 
 async function send(form, now) {
   const fd = new FormData(form), ta = $("textarea", form);
-  if (!String(fd.get("text")).trim()) return;
+  if (!String(fd.get("text")).trim()) {
+    // Build mode needs no text: the plan so far is enough. Plan mode needs something to answer.
+    if (form.dataset.thread && form.dataset.mode === "build") {
+      await post(`/api/threads/${form.dataset.thread}/build`, {now: !!now});
+      return loadBoard();
+    }
+    return;
+  }
   if (now) fd.append("now", "true");
   ta.disabled = true;
   try {
@@ -187,7 +193,7 @@ document.addEventListener("click", async (e) => {
     render();
     return post(`/api/threads/${sw.dataset.id}/mode`, {mode});
   }
-  if (el("[data-build]")) { await post(`/api/threads/${el("[data-build]").dataset.build}/build`); return loadBoard(); }
+  if (el(".send-btn")) return send(el("form"), e.ctrlKey || e.metaKey);
   if (el("#review-btn")) { $("#review").hidden = false; return loadReview(); }
   // Done: close the list; ticked and backend work moves to main and is released in the background.
   if (el("#review-done")) { $("#review").hidden = true; post("/api/review/done").catch(() => {}); return loadBoard(); }

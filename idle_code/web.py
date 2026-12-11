@@ -15,6 +15,23 @@ from .engine import Engine, attachments_dir
 STATIC = Path(__file__).parent / "static"
 
 
+# Request bodies. Module level: with postponed annotations, FastAPI can't resolve classes defined inside create_app.
+class Order(BaseModel):
+    slugs: list[str]
+
+
+class Mode(BaseModel):
+    mode: str
+
+
+class BuildIt(BaseModel):
+    now: bool = False
+
+
+class Comment(BaseModel):
+    text: str
+
+
 def create_app(engine: Engine) -> FastAPI:
     app = FastAPI(title="idle-code")
     cfg = engine.cfg
@@ -57,9 +74,6 @@ def create_app(engine: Engine) -> FastAPI:
                          "review": sum(1 for t in review if t["project"] == slug)})
         return {"projects": cols, "usage": budget.status(cfg), "status": engine.status}
 
-    class Order(BaseModel):
-        slugs: list[str]
-
     @app.post("/api/projects/order")
     def set_order(body: Order):
         db.set_project_order([s for s in body.slugs if s in cfg.projects])
@@ -96,9 +110,6 @@ def create_app(engine: Engine) -> FastAPI:
         engine.run_now(tid)
         return {"ok": True}
 
-    class Mode(BaseModel):
-        mode: str
-
     @app.post("/api/threads/{tid}/mode")
     def mode(tid: int, body: Mode):
         check_thread(tid)
@@ -106,9 +117,9 @@ def create_app(engine: Engine) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/threads/{tid}/build")
-    def build_it(tid: int):
+    def build_it(tid: int, body: BuildIt | None = None):
         check_thread(tid)
-        engine.build_it(tid)
+        engine.build_it(tid, now=bool(body and body.now))
         return {"ok": True}
 
     @app.post("/api/threads/{tid}/close")
@@ -138,9 +149,6 @@ def create_app(engine: Engine) -> FastAPI:
         check_thread(tid)
         engine.tick(tid)
         return {"ok": True}
-
-    class Comment(BaseModel):
-        text: str
 
     @app.post("/api/review/{tid}/comment")
     def comment(tid: int, body: Comment):
