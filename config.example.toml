@@ -18,7 +18,6 @@ reading_max_age_s = 300   # older readings are refreshed with a one-word probe
 
 [models]
 triage = "sonnet"
-discussion = "opus"
 build = "opus"
 probe = "haiku"
 

@@ -46,16 +46,16 @@ def setup(tmp_path, monkeypatch):
 def test_build_then_review_to_main(setup):
     e, repo, origin, script = setup
     tid = e.new_ticket("demo", "make it blue")
-    script.append({"kind": "triage", "data": {"kind": "build", "title": "Blue", "size": "S", "follow_up_of": None}})
+    script.append({"kind": "triage", "data": {"title": "Blue", "size": "S", "follow_up_of": None}})
     assert e.chat_step()
     assert db.thread(tid)["state"] == "queued"
 
-    e.toggle_now(tid)
+    e.run_now(tid)
     script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
-                   "data": {"summary": "Now blue", "review_point": "It looks blue", "question": None}})
+                   "data": {"reply": "Now blue", "finished": True, "review_point": "It looks blue"}})
     assert e.build_step()
     t = db.thread(tid)
-    assert t["state"] == "done" and t["review_state"] == "open" and t["session_id"] == "s1"
+    assert t["state"] == "waiting" and t["review_state"] == "open" and t["session_id"] == "s1"
     assert sh(origin, "git", "log", "-1", "--format=%s", "dev") == f"#{tid} Blue"
 
     assert e.finish_review("demo")["moved"] == []          # not ticked yet
@@ -68,52 +68,52 @@ def test_build_then_review_to_main(setup):
 def test_question_from_build_waits_then_answer_continues(setup):
     e, repo, origin, script = setup
     tid = e.new_ticket("demo", "change the colour")
-    script.append({"kind": "triage", "data": {"kind": "build", "title": "Colour"}})
-    e.chat_step(); e.toggle_now(tid)
+    script.append({"kind": "triage", "data": {"title": "Colour"}})
+    e.chat_step(); e.run_now(tid)
     script.append({"kind": "build", "edit": lambda r: (r / "half.txt").write_text("wip"),
-                   "data": {"summary": "half", "question": "Blue or green?"}})
+                   "data": {"reply": "Blue or green?", "finished": False}})
     e.build_step()
     t = db.thread(tid)
-    assert t["state"] == "waiting" and t["asked_by"] == "build" and t["stashed"] == 1
+    assert t["state"] == "waiting" and t["stashed"] == 1
     assert not (repo / "half.txt").exists()                # stashed out of the way of other builds
 
-    e.add_message(tid, "green")
-    assert db.thread(tid)["state"] == "queued"
+    e.add_message(tid, "green", now=True)
+    assert db.thread(tid)["state"] == "queued" and db.thread(tid)["now"] == 1
     script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = green\n"),
-                   "data": {"summary": "Green", "review_point": None}})
+                   "data": {"reply": "Green", "review_point": None}})
     e.build_step()
-    assert db.thread(tid)["state"] == "done"
+    assert db.thread(tid)["state"] == "waiting"
     assert sh(repo, "git", "show", "--name-only", "--format=", "HEAD").split() == ["app.txt", "half.txt"]
 
 
 def test_follow_up_joins_thread_and_dependent_work_is_held(setup):
     e, repo, origin, script = setup
     a = e.new_ticket("demo", "make it blue")
-    script.append({"kind": "triage", "data": {"kind": "build", "title": "Blue"}})
-    e.chat_step(); e.toggle_now(a)
+    script.append({"kind": "triage", "data": {"title": "Blue"}})
+    e.chat_step(); e.run_now(a)
     script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
-                   "data": {"summary": "Blue", "review_point": "Looks blue"}})
+                   "data": {"reply": "Blue", "review_point": "Looks blue"}})
     e.build_step()
 
     # B builds on A's line and needs no review; A isn't approved, so B can't go to main alone.
     b = e.new_ticket("demo", "label the colour")
-    script.append({"kind": "triage", "data": {"kind": "build", "title": "Label"}})
-    e.chat_step(); e.toggle_now(b)
+    script.append({"kind": "triage", "data": {"title": "Label"}})
+    e.chat_step(); e.run_now(b)
     script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = blue  # label\n"),
-                   "data": {"summary": "Labelled", "review_point": None}})
+                   "data": {"reply": "Labelled", "review_point": None}})
     e.build_step()
     res = e.finish_review("demo")
     assert res["moved"] == [] and b in res["held"]
 
     # A follow-up about A goes into A's thread and takes A off the review list until it's rebuilt.
     c = e.new_ticket("demo", "the blue is too dark")
-    script.append({"kind": "triage", "data": {"kind": "build", "title": "x", "follow_up_of": a}})
+    script.append({"kind": "triage", "data": {"title": "x", "follow_up_of": a}})
     e.chat_step()
     assert db.thread(c) is None
     assert db.thread(a)["state"] == "queued" and db.thread(a)["review_state"] is None
     script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = lightblue  # label\n"),
-                   "data": {"summary": "Lighter", "review_point": None}})
-    e.toggle_now(a); e.build_step()
+                   "data": {"reply": "Lighter", "review_point": None}})
+    e.run_now(a); e.build_step()
     t = db.thread(a)
     assert t["review_state"] == "open" and t["review_point"].endswith("(another attempt)")
 
@@ -130,6 +130,29 @@ def test_feedback_notes_become_tickets(setup, monkeypatch):
                   "status": "new"})
     e.feedback_step(); e.feedback_step()
     ts = db.threads("project = ?", ("demo",))
-    assert len(ts) == 1 and ts[0]["state"] == "triage"
+    assert len(ts) == 1 and ts[0]["state"] == "triage" and ts[0]["now"] == 0
     m = db.messages(ts[0]["id"])[0]
     assert m["text"] == "skip is slow" and m["context"]["track"] == "abc" and m["context"]["page"] == "/player"
+
+
+def test_enter_waits_for_tonight_and_ctrl_enter_runs_now(setup, monkeypatch):
+    e, repo, origin, script = setup
+    monkeypatch.setattr(budget, "in_night", lambda *a: False)
+    tid = e.new_ticket("demo", "what colour is it?", now=True)
+    script.append({"kind": "triage", "data": {"title": "Colour?"}})
+    e.chat_step()
+    script.append({"kind": "build", "data": {"reply": "It's red.", "finished": True, "review_point": None}})
+    assert e.build_step()
+    t = db.thread(tid)
+    assert t["state"] == "waiting" and t["now"] == 0 and db.messages(tid)[-1]["text"] == "It's red."
+    assert sh(repo, "git", "log", "--oneline").count("\n") == 0      # an answer: nothing committed
+
+    e.add_message(tid, "make it blue")                                  # Enter: tonight
+    assert db.thread(tid)["state"] == "queued" and not e.build_step()
+    e.run_now(tid)                                                      # the ⚡ on the card
+    script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
+                   "data": {"reply": "Blue now.", "finished": True, "review_point": "It looks blue"}})
+    assert e.build_step()
+    assert db.thread(tid)["state"] == "waiting" and [i["id"] for i in e.review_items()] == [tid]
+    e.close(tid)
+    assert db.thread(tid)["state"] == "done" and [i["id"] for i in e.review_items()] == [tid]

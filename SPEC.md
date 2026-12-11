@@ -10,9 +10,9 @@ This file is the source of truth. Items marked **(open)** are not decided yet.
 
 In:
 - Tickets per project, lodged from the idle-code page or from a project's in-app feedback box.
-- Triage of every new ticket: question, or build.
-- Discussion: Claude replies within minutes, any time of day.
-- Builds: one ticket at a time, overnight (or straight away if marked **Now**), committed to `dev` and deployed for me to use.
+- Sorting of every new ticket: a title, and whether it follows up an earlier thread.
+- Runs: one ticket at a time, overnight by default or straight away when I send it as **now**. A run answers a question
+  or makes a change; changes are committed to `dev` and deployed for me to use. Questions and builds are not told apart.
 - Review list: short points for the things I need to check myself; a review session moves approved work to `main`.
 - A usage budget, so overnight work leaves my daytime Claude usage alone.
 
@@ -38,7 +38,7 @@ Out (unless I ask):
 
 ## 3. Concepts
 
-- **Project**: a git repository plus its settings (§10). Shown as a column; I drag columns into priority order.
+- **Project**: a git repository plus its settings (§10). Shown as a tab; I order the tabs by priority.
 - **Ticket**: one message from me (text, attachments, and the page/track context if it came from a feedback box).
 - **Thread**: a ticket and its follow-ups. It has one Claude session, one or more commits on `dev`, and at most one open
   review point. Follow-ups join the earlier thread instead of starting over (§5).
@@ -48,51 +48,51 @@ Out (unless I ask):
 ## 4. Thread states
 
 ```
-New → Triage ─┬→ Waiting on me ⇄ Discussing ─┐
-              └→ Queued ←────────────────────┘
-Queued → Building → Done (hidden) ─→ on `dev`; any review point goes to the review list
+New → Sorting → Pending (tonight, or now) → Running → Answered → (I reply: back to Pending) or Closed (hidden)
 ```
 
-- **Waiting on me** is the only state that needs me. It's shown in the project's column until I reply.
-  Something only I can do (unlock the phone, export a file) is a question like any other; I answer with attachments.
-- Failing isn't a state. Claude keeps working on a build until it's done; it asks only when a real decision is needed.
-- Done threads disappear from the columns.
+- **Pending**: waiting for its run. Sent with Enter it waits for tonight; Ctrl+Enter (or ⚡ on the card) runs it now.
+- **Answered**: Claude has replied: an answer, what it changed, or a decision it needs from me. It stays until I reply
+  or close it. Something only I can do (unlock the phone, export a file) is a reply like any other, with attachments.
+- Failing isn't a state. Claude keeps working until it's done; it asks only when a real decision is needed.
+- Closed threads disappear. Closing doesn't affect review points (§8).
 
-## 5. Triage
+## 5. Sorting
 
-Runs as soon as a ticket arrives, read-only.
+Runs as soon as a ticket arrives, read-only, on Sonnet.
 
 - Claude gets the ticket and a short list of recent threads for the project: title, what was changed, any open review
   point. It decides:
   - **follow-up of thread #N**, or new;
-  - **question** (needs a decision from me) or **build**;
+  - a short title;
   - size: S / M / L (for metrics only).
 - A follow-up resumes thread #N's Claude session, so it knows what was tried before. If that session is too old or too
   long, a new session starts with a summary of #N and its commits instead.
 - If triage misses a link, Claude still sees the earlier commit in `dev`'s history.
 
-## 6. Discussion
+## 6. Replies
 
-- Claude replies as soon as I post, read-only (it can look at code and logs, not change anything).
-- My reply resumes the same session. Once it's clear what to build, the thread moves to **Queued**.
-- Discussion always runs: no usage check.
+- Everything Claude writes to me is about 4 sentences of core information: no headings, no source lists. I ask in the
+  thread if I want more.
+- A reply in a thread resumes the same Claude session.
 
-## 7. Builds
+## 7. Runs
 
-- One build at a time, for every project together.
+- One run at a time, for every project together.
 - **Picking the next one:** a build cut off by the 5-hour limit resumes first. Otherwise the oldest queued thread of the
   highest-priority project that has one goes next.
-- **When builds run:** in the night window (22:00–08:00, adjustable), or straight away for a thread marked **Now**.
+- **When runs happen:** in the night window (22:00–08:00, adjustable), or straight away for a thread sent as **now**.
   Both are subject to the usage check (§9).
 - **Where:** directly in the project's repository, on `dev`. idle-code owns it: I don't open project repositories
   myself any more, everything goes through idle-code. It keeps the project's local data, caches and `.venv` that
-  tests and tools need. Discussions may read the repository while a build is changing it; they only read.
-- **When it finishes,** Claude reports one summary line, any review point, and any question. idle-code then:
+  tests and tools need.
+- **When it finishes,** Claude gives its reply, any review point, and whether it finished or needs my decision (then its
+  work so far is stashed until I answer). If it changed files, idle-code:
   1. commits the thread's changes on `dev` as one commit, message `#<thread> <title>`;
   2. runs the project's **deploy dev** command (§10), so the Pi always runs a commit that is on `dev`. Then it checks
      the deploy actually runs (for music-hunter: `pi code` says pushed code, not "failed"). If not, the build isn't
      finished and Claude carries on fixing it;
-  3. hides the thread, or moves it to **Waiting on me** if there's a question.
+  3. moves the thread to **Answered** with Claude's reply.
 - Claude never pushes, deploys or releases; idle-code does all of those itself (§11).
 
 ## 8. Review session
@@ -129,8 +129,8 @@ line (the documented source) does not run in headless runs.
 
 **Rule, checked only when a build is about to start:**
 - **Daily share:** a day runs from the end of one night window to the next. Weekly usage may rise by at most
-  1/7 (≈ 14.3 %) minus a buffer in that day, counting everything idle-code ran that day (discussions and **Now**
-  builds too). If it has already risen that much, no more builds until the next day. This spreads the account's
+  1/7 (≈ 14.3 %) minus a buffer in that day, counting everything idle-code ran that day (**now** runs
+  too). If it has already risen that much, no more builds until the next day. This spreads the account's
   allowance over the week.
 - **5-hour window:** start only if it's under 90 %. If a build hits the 5-hour limit anyway, it waits for
   the reset and resumes.
@@ -138,7 +138,7 @@ line (the documented source) does not run in headless runs.
   the buffer is for: start at 2 % of weekly, then set it from the metrics.
 - Using two 5-hour windows in one night comes later.
 
-**Metrics, per run:** thread, kind (triage / discussion / build / probe), size, start and end usage for both windows,
+**Metrics, per run:** thread, kind (triage / build / probe), size, start and end usage for both windows,
 tokens, Claude's cost estimate, duration, outcome.
 
 ## 10. Project settings
@@ -153,7 +153,7 @@ tokens, Claude's cost estimate, duration, outcome.
 | Feedback box | idle-code reads the app's feedback list every 2 minutes (`/api/admin/feedback` on the Pi, with the worker token from the project's `.env`, read on this PC only); each new note becomes a ticket with its page and context. Notes from before idle-code (up to #152) are not imported. The app itself is unchanged |
 | Network allowlist | the Pi's address (logs), package registries, GitHub |
 | Secret paths (never readable) | `.env`, `secrets/`, `data/.env` |
-| Priority | order of columns |
+| Priority | order of tabs |
 
 ## 11. Safety
 
@@ -224,11 +224,13 @@ The idle-code page is reachable only over Tailscale.
 
 ## 12. Page
 
-- One column per project, in my priority order. Each column shows threads that are waiting on me, queued or building.
-- New ticket: text box and attachments, per project.
-- A thread view: the conversation with Claude, plus **Now** for a queued thread.
+- A tab per project, in my priority order (‹ › moves the current tab). The tab shows how many tickets are answered.
+- In a tab: a new-ticket box with attachments, then two columns: **Pending** and **Answered**. A card shows the latest
+  exchange; earlier messages are behind "Earlier".
+- Sending: **Enter** = tonight, **Ctrl+Enter** = now, **Shift+Enter** = new line. Pending cards have ⚡ (run now) and ✕
+  (close); answered cards have a reply box and **Close**.
 - The review list (§8).
-- A small usage line: today's weekly-share use, 5-hour use, next resets.
+- A small usage line: today's weekly-share use, 5-hour use, and what's running.
 
 ## 13. Experiments before building
 

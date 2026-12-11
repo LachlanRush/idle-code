@@ -42,18 +42,19 @@ def create_app(engine: Engine) -> FastAPI:
     def board():
         order = [s for s in db.project_order() if s in cfg.projects]
         open_threads = db.threads("state != 'done'")
+        review = engine.review_items()
         cols = []
         for slug in order:
-            items = []
+            pending, answered = [], []
             for t in [t for t in open_threads if t["project"] == slug]:
-                msgs = db.messages(t["id"])
-                last = msgs[-1] if msgs else None
-                items.append({**{k: t[k] for k in ("id", "title", "state", "now", "resume", "updated_at")},
-                              "last": {"author": last["author"], "text": last["text"][:280]} if last else None})
-            rank = {"waiting": 0, "building": 1, "discussing": 2, "triage": 3, "queued": 4}
-            items.sort(key=lambda i: (rank.get(i["state"], 9), -i["updated_at"]))
-            cols.append({"slug": slug, "threads": items,
-                         "review": sum(1 for t in engine.review_items() if t["project"] == slug)})
+                item = {**{k: t[k] for k in ("id", "title", "state", "now", "resume", "created_at", "updated_at")},
+                        "messages": [{k: m[k] for k in ("author", "text", "attachments", "created_at")}
+                                     for m in db.messages(t["id"])]}
+                (answered if t["state"] == "waiting" else pending).append(item)
+            pending.sort(key=lambda i: (i["state"] != "building", not i["now"], i["created_at"]))
+            answered.sort(key=lambda i: -i["updated_at"])
+            cols.append({"slug": slug, "pending": pending, "answered": answered,
+                         "review": sum(1 for t in review if t["project"] == slug)})
         return {"projects": cols, "usage": budget.status(cfg), "status": engine.status}
 
     class Order(BaseModel):
@@ -65,14 +66,14 @@ def create_app(engine: Engine) -> FastAPI:
         return {"ok": True}
 
     @app.post("/api/tickets")
-    async def new_ticket(project: str = Form(...), text: str = Form(...), context: str = Form(""),
+    async def new_ticket(project: str = Form(...), text: str = Form(...), context: str = Form(""), now: bool = Form(False),
                          files: list[UploadFile] | None = File(None)):
         """A new ticket: from the page, or from a project's in-app feedback box (context = JSON)."""
         check_project(project)
         if not text.strip():
             raise HTTPException(400, "Empty ticket")
         ctx = json.loads(context) if context else None
-        tid = engine.new_ticket(project, text.strip(), ctx, await read_files(files))
+        tid = engine.new_ticket(project, text.strip(), ctx, await read_files(files), now)
         return {"id": tid}
 
     @app.get("/api/threads/{tid}")
@@ -82,17 +83,17 @@ def create_app(engine: Engine) -> FastAPI:
                 "commits": db.commits("thread_id = ?", (tid,))}
 
     @app.post("/api/threads/{tid}/messages")
-    async def reply(tid: int, text: str = Form(...), files: list[UploadFile] | None = File(None)):
+    async def reply(tid: int, text: str = Form(...), now: bool = Form(False), files: list[UploadFile] | None = File(None)):
         check_thread(tid)
         if not text.strip():
             raise HTTPException(400, "Empty message")
-        engine.add_message(tid, text.strip(), None, await read_files(files))
+        engine.add_message(tid, text.strip(), None, await read_files(files), now)
         return {"ok": True}
 
     @app.post("/api/threads/{tid}/now")
     def now(tid: int):
         check_thread(tid)
-        engine.toggle_now(tid)
+        engine.run_now(tid)
         return {"ok": True}
 
     @app.post("/api/threads/{tid}/close")
@@ -111,8 +112,8 @@ def create_app(engine: Engine) -> FastAPI:
                 {"id": t["id"], "title": t["title"], "point": t["review_point"], "summary": t["summary"]})
         ready = {}
         for slug in cfg.projects:
-            done = {t["id"] for t in db.threads("project = ? AND state = 'done' AND (review_state = 'passed'"
-                                                " OR review_point IS NULL)", (slug,))}
+            done = {t["id"] for t in db.threads("project = ? AND state IN ('waiting', 'done') AND "
+                                                "(review_state = 'passed' OR review_point IS NULL)", (slug,))}
             ready[slug] = len({c["thread_id"] for c in db.commits("project = ? AND on_main = 0", (slug,))
                                if c["thread_id"] in done})
         return {"projects": out, "ready_for_main": ready}

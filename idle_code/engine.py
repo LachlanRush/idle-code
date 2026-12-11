@@ -1,4 +1,4 @@
-"""The orchestrator (SPEC.md §4–§9): triage and discussion straight away, builds one at a time, the review session."""
+"""The orchestrator (SPEC.md §4–§9): sorting straight away, runs one at a time (tonight or now), the review session."""
 from __future__ import annotations
 
 import datetime as dt
@@ -59,7 +59,9 @@ class Engine:
         """After a restart: a build that was running is resumed first."""
         for t in db.threads("state = 'building'"):
             db.update_thread(t["id"], state="queued", resume=1)
-            db.add_message(t["id"], "idle", "idle-code restarted during this build; it carries on next time.")
+            db.add_message(t["id"], "idle", "idle-code restarted during this run; it carries on next time.")
+        for t in db.threads("state = 'discussing'"):          # from before questions and builds were one kind of run
+            db.update_thread(t["id"], state="queued", now=1)
 
     def start(self) -> None:
         self.recover()
@@ -104,7 +106,7 @@ class Engine:
             return reading["five_resets"] + 60
         return (min(resets) + 60) if resets else time.time() + 3600
 
-    # --- triage and discussion --------------------------------------------------------------------------------------
+    # --- sorting new tickets ------------------------------------------------------------------------------------------
 
     def chat_step(self) -> bool:
         if time.time() < self.chat_paused_until:
@@ -113,14 +115,11 @@ class Engine:
             if self.backoff.get(t["id"], 0) <= time.time():
                 self.triage(t)
                 return True
-        for t in db.threads("state = 'discussing'"):
-            if self.backoff.get(t["id"], 0) <= time.time():
-                self.discuss(t)
-                return True
         self.status["chat"] = "idle"
         return False
 
     def triage(self, t: dict) -> None:
+        """Title it, and join it to an earlier thread if it's a follow-up. Then it waits for tonight (or now)."""
         p = self.project(t["project"])
         self.status["chat"] = f"sorting #{t['id']}"
         recent = db.threads("project = ? AND id != ? AND updated_at > ?", (p.slug, t["id"], time.time() - 30 * 86400))
@@ -136,49 +135,22 @@ class Engine:
             self._chat_failed(t, r)
             return
         d = r.data
-        kind = "discuss" if d.get("kind") == "discuss" else "build"
-        target = t
         f = d.get("follow_up_of")
-        if isinstance(f, int) and f != t["id"]:
-            other = db.thread(f)
-            if other and other["project"] == p.slug:
-                db.move_messages(t["id"], f)
-                target = other
-                db.add_message(f, "idle", f"New message added here (sorted as a follow-up of #{f}).")
-        if target is t:
-            db.update_thread(t["id"], title=(d.get("title") or "")[:80] or "Untitled", size=d.get("size"))
-        upd = {"state": "discussing" if kind == "discuss" else "queued"}
-        if target is not t:
-            if target["state"] == "building":                     # picked up when that build finishes
-                upd = {}
-            elif target["review_state"] == "open":                # it isn't right yet: off the review list for now
+        other = db.thread(f) if isinstance(f, int) and f != t["id"] else None
+        if other and other["project"] == p.slug:
+            db.move_messages(t["id"], f)
+            db.add_message(f, "idle", f"New message added here (sorted as a follow-up of #{f}).")
+            upd = {"now": 1} if t["now"] else {}
+            if other["state"] != "building":                      # a running one picks it up when it finishes
+                upd["state"] = "queued"
+            if other["review_state"] == "open":                   # it isn't right yet: off the review list for now
                 upd["review_state"] = None
-        if upd:
-            db.update_thread(target["id"], **upd)
+            if upd:
+                db.update_thread(f, **upd)
+        else:
+            db.update_thread(t["id"], title=(d.get("title") or "")[:80] or "Untitled", size=d.get("size"),
+                             state="queued")
         self.build_wake.set()
-
-    def discuss(self, t: dict) -> None:
-        p = self.project(t["project"])
-        self.status["chat"] = f"replying on #{t['id']}"
-        msgs = db.unseen_messages(t["id"]) if t["session_id"] else db.messages(t["id"])
-        prompt = f"Thread #{t['id']}: {t['title']}\n\n" + fmt_messages(msgs)
-        if p.notes:
-            prompt += "\n\nAbout this project:\n" + p.notes
-        model = self.cfg.models["discussion"]
-        r = self._record("discussion", t, p, model, lambda logfile: claude.run(
-            self.cfg, p, kind="discussion", prompt=prompt, system=prompt_file("discussion.md"), model=model,
-            session_id=t["session_id"], readonly=True, attachments=attachments_dir(p.slug), timeout_s=1800,
-            log_path=logfile))
-        if not r.ok:
-            self._chat_failed(t, r)
-            return
-        db.mark_seen(t["id"])
-        db.add_message(t["id"], "claude", claude.without_json(r.text))
-        ready = bool((r.data or {}).get("ready_to_build"))
-        db.update_thread(t["id"], session_id=r.session_id or t["session_id"],
-                         state="queued" if ready else "waiting", asked_by=None if ready else "discussion")
-        if ready:
-            self.build_wake.set()
 
     def _chat_failed(self, t: dict, r: claude.Result) -> None:
         if r.limit_hit:
@@ -188,7 +160,7 @@ class Engine:
             self.backoff[t["id"]] = time.time() + 600
             log.warning("chat run failed for #%s: %s", t["id"], r.error[:300])
 
-    # --- builds ------------------------------------------------------------------------------------------------------
+    # --- runs: one at a time, at night or now; each answers or builds ------------------------------------------------
 
     def _reset_attempts_daily(self) -> None:
         day = str(int(budget.day_start(self.cfg)))
@@ -245,10 +217,10 @@ class Engine:
             if msgs:
                 prompt += "\n\nNew since then:\n\n" + fmt_messages(msgs)
         else:
-            msgs = db.unseen_messages(t["id"]) if t["session_id"] else db.messages(t["id"])
-            prompt = f"Thread #{t['id']}: {t['title']}\n\n" + fmt_messages(msgs)
             if t["session_id"]:
-                prompt = "Build it now. " + prompt
+                prompt = "New in this thread since your last reply:\n\n" + fmt_messages(db.unseen_messages(t["id"]))
+            else:
+                prompt = f"Thread #{t['id']}: {t['title']}\n\n" + fmt_messages(db.messages(t["id"]))
         r = self._build_run(t, p, prompt)
 
         while True:
@@ -262,16 +234,17 @@ class Engine:
                 return
             t = db.thread(t["id"])
             d = r.data or {}
-            if d.get("question"):
+            reply = (d.get("reply") or claude.without_json(r.text)).strip()[:6000] or "(no reply)"
+            if d.get("finished") is False:                    # it needs my decision: park the work so far
                 stashed = gitops.stash(p, t["id"])
-                db.add_message(t["id"], "claude", d["question"] + (f"\n\n(So far: {d['summary']})" if d.get("summary") else ""))
-                db.update_thread(t["id"], state="waiting", asked_by="build", stashed=int(stashed), resume=0)
+                db.add_message(t["id"], "claude", reply)
+                db.update_thread(t["id"], stashed=int(stashed), resume=0, summary=reply[:300],
+                                 **self._after_run(t))
                 return
-            summary = d.get("summary") or claude.without_json(r.text)[:300]
-            if not gitops.has_changes(p):
-                self._finish(t, summary, d.get("review_point"), changed=False)
+            if not gitops.has_changes(p):                     # an answer, or nothing needed changing
+                self._finish(t, reply, d.get("review_point"), changed=False)
                 return
-            sha = gitops.commit(p, t["id"], t["title"], summary)
+            sha = gitops.commit(p, t["id"], t["title"], reply)
             db.add_commit(t["id"], p.slug, sha)
             pushed, err = gitops.push(p, p.dev_branch)
             if not pushed:
@@ -279,7 +252,7 @@ class Engine:
             self.status["build"] = f"deploying #{t['id']} ({p.slug})"
             ok, out = gitops.deploy(p, sha)
             if ok:
-                self._finish(t, summary, d.get("review_point"))
+                self._finish(t, reply, d.get("review_point"))
                 return
             attempts = t["attempts"] + 1
             db.update_thread(t["id"], attempts=attempts)
@@ -306,8 +279,12 @@ class Engine:
             t["session_id"] = r.session_id
         return r
 
+    def _after_run(self, t: dict) -> dict:
+        """Messages I sent while it ran go in a next run (with the 'now' they were sent with); otherwise it's answered."""
+        return {"state": "queued"} if db.unseen_messages(t["id"]) else {"state": "waiting", "now": 0}
+
     def _finish(self, t: dict, summary: str, review_point: str | None, changed: bool = True) -> None:
-        """Done. Anything with a review point (new, or from an earlier attempt) goes (back) on the review list."""
+        """Answered. Anything with a review point (new, or from an earlier attempt) goes (back) on the review list."""
         db.add_message(t["id"], "claude", summary)
         point = (review_point or "").strip() or None
         if not point and t["review_point"] and changed:
@@ -315,9 +292,8 @@ class Engine:
             if not point.endswith("(another attempt)"):
                 point += " (another attempt)"
         review_state = "open" if point and changed else t["review_state"]
-        state = "queued" if db.unseen_messages(t["id"]) else "done"   # I wrote more while it was building
-        db.update_thread(t["id"], state=state, summary=summary, review_point=point or t["review_point"],
-                         review_state=review_state, resume=0, attempts=0, now=0)
+        db.update_thread(t["id"], summary=summary[:300], review_point=point or t["review_point"],
+                         review_state=review_state, resume=0, attempts=0, **self._after_run(t))
 
     # --- feedback boxes ----------------------------------------------------------------------------------------------
 
@@ -350,13 +326,14 @@ class Engine:
     # --- my actions -------------------------------------------------------------------------------------------------
 
     def new_ticket(self, project: str, text: str, context: dict | None = None,
-                   attachments: list[tuple[str, bytes]] | None = None) -> int:
+                   attachments: list[tuple[str, bytes]] | None = None, now: bool = False) -> int:
         tid = db.new_thread(project)
-        self.add_message(tid, text, context, attachments)
+        self.add_message(tid, text, context, attachments, now)
         return tid
 
     def add_message(self, thread_id: int, text: str, context: dict | None = None,
-                    attachments: list[tuple[str, bytes]] | None = None) -> None:
+                    attachments: list[tuple[str, bytes]] | None = None, now: bool = False) -> None:
+        """Enter sends for tonight, Ctrl+Enter for now. Either way it goes in the thread's next run."""
         t = db.thread(thread_id)
         mid = db.add_message(thread_id, "me", text, context)
         if attachments:
@@ -369,26 +346,30 @@ class Engine:
                 names.append(f"{mid}/{safe}")
             with db.connect() as c:
                 c.execute("UPDATE messages SET attachments = ? WHERE id = ?", (json.dumps(names), mid))
-        if t["state"] == "waiting":
-            db.update_thread(thread_id, state="queued" if t["asked_by"] == "build" else "discussing", asked_by=None)
-        elif t["state"] == "done":
-            db.update_thread(thread_id, state="triage")
+        upd: dict = {}
+        if t["state"] in ("waiting", "done"):
+            upd = {"state": "queued", "now": int(now)}
+        elif t["state"] == "building":
+            upd = {"now": int(now)}                   # for the run that follows this one
+        elif now:
+            upd = {"now": 1}
+        if upd:
+            db.update_thread(thread_id, **upd)
         self.backoff.pop(thread_id, None)
         self.chat_wake.set()
         self.build_wake.set()
 
     def close(self, thread_id: int) -> None:
-        db.update_thread(thread_id, state="done", asked_by=None)
+        db.update_thread(thread_id, state="done", now=0)
 
-    def toggle_now(self, thread_id: int) -> None:
-        t = db.thread(thread_id)
-        db.update_thread(thread_id, now=0 if t["now"] else 1)
+    def run_now(self, thread_id: int) -> None:
+        db.update_thread(thread_id, now=1)
         self.build_wake.set()
 
     # --- review -----------------------------------------------------------------------------------------------------
 
     def review_items(self) -> list[dict]:
-        return db.threads("state = 'done' AND review_state = 'open'")
+        return db.threads("state IN ('waiting', 'done') AND review_state = 'open'")
 
     def tick(self, thread_id: int) -> None:
         db.update_thread(thread_id, review_state="passed")
@@ -403,7 +384,8 @@ class Engine:
         p = self.project(project)
         with self.lock:
             ready = {t["id"] for t in db.threads(
-                "project = ? AND state = 'done' AND (review_state = 'passed' OR review_point IS NULL)", (project,))}
+                "project = ? AND state IN ('waiting', 'done') AND (review_state = 'passed' OR review_point IS NULL)",
+                (project,))}
             pending = [(c["thread_id"], c["sha"]) for c in db.commits("project = ? AND on_main = 0", (project,))
                        if c["thread_id"] in ready]
             if not pending:

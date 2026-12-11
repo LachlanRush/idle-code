@@ -15,7 +15,7 @@ CREATE TABLE IF NOT EXISTS threads (
   id INTEGER PRIMARY KEY,
   project TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '',
-  state TEXT NOT NULL,              -- triage | waiting | discussing | queued | building | done
+  state TEXT NOT NULL,              -- triage | queued | building | waiting (answered) | done (closed)
   now INTEGER NOT NULL DEFAULT 0,   -- build straight away, not only at night
   session_id TEXT,                  -- the thread's Claude session, resumed by every run
   size TEXT,                        -- S / M / L from triage (metrics only)
@@ -24,7 +24,7 @@ CREATE TABLE IF NOT EXISTS threads (
   review_state TEXT,                -- NULL | open | passed
   resume INTEGER NOT NULL DEFAULT 0,-- a build was cut off (time or 5-hour limit): finish it first
   stashed INTEGER NOT NULL DEFAULT 0,
-  asked_by TEXT,                    -- discussion | build: who is waiting for my reply
+  asked_by TEXT,                    -- unused (from before questions and builds were one kind of run)
   attempts INTEGER NOT NULL DEFAULT 0, -- failed deploys handed back to Claude, this night
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL
