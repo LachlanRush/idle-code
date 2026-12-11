@@ -60,8 +60,6 @@ class Engine:
         for t in db.threads("state = 'building'"):
             db.update_thread(t["id"], state="queued", resume=1)
             db.add_message(t["id"], "idle", "idle-code restarted during this run; it carries on next time.")
-        for t in db.threads("state = 'discussing'"):          # from before questions and builds were one kind of run
-            db.update_thread(t["id"], state="queued", now=1)
 
     def start(self) -> None:
         self.recover()
@@ -115,8 +113,40 @@ class Engine:
             if self.backoff.get(t["id"], 0) <= time.time():
                 self.triage(t)
                 return True
+        for t in db.threads("state = 'discussing'"):
+            if self.backoff.get(t["id"], 0) <= time.time():
+                self.discuss(t)
+                return True
         self.status["chat"] = "idle"
         return False
+
+    def discuss(self, t: dict) -> None:
+        """Ask mode: answer straight away, read-only, any time of day (SPEC.md §6)."""
+        p = self.project(t["project"])
+        self.status["chat"] = f"answering #{t['id']}"
+        msgs = db.unseen_messages(t["id"]) if t["session_id"] else db.messages(t["id"])
+        prompt = (f"Thread #{t['id']}: {t['title']}\n\n" if not t["session_id"] else "") + fmt_messages(msgs)
+        if p.notes:
+            prompt += "\n\nAbout this project:\n" + p.notes
+        model = self.cfg.models.get("ask", self.cfg.models["build"])
+        r = self._record("ask", t, p, model, lambda logfile: claude.run(
+            self.cfg, p, kind="ask", prompt=prompt, system=prompt_file("ask.md"), model=model,
+            session_id=t["session_id"], readonly=True, attachments=attachments_dir(p.slug), timeout_s=1800,
+            log_path=logfile))
+        if not r.ok:
+            self._chat_failed(t, r)
+            return
+        seen = {m["id"] for m in msgs}
+        with db.connect() as c:                   # only what it was given: anything I sent meanwhile is answered next
+            c.executemany("UPDATE messages SET seen_by_claude = 1 WHERE id = ?", [(i,) for i in seen])
+        d = r.data or {}
+        db.add_message(t["id"], "claude", (d.get("reply") or claude.without_json(r.text)).strip()[:4000] or "(no reply)")
+        upd = {"session_id": r.session_id or t["session_id"]}
+        if (d.get("ask") or "").strip():
+            upd["ask"] = d["ask"].strip()[:200]
+        if not db.unseen_messages(t["id"]):
+            upd["state"] = "waiting"
+        db.update_thread(t["id"], **upd)
 
     def triage(self, t: dict) -> None:
         """Title it, and join it to an earlier thread if it's a follow-up. Then it waits for tonight (or now)."""
@@ -135,6 +165,7 @@ class Engine:
             self._chat_failed(t, r)
             return
         d = r.data
+        mode = "ask" if d.get("kind") == "ask" else "build"
         f = d.get("follow_up_of")
         other = db.thread(f) if isinstance(f, int) and f != t["id"] else None
         if other and other["project"] == p.slug:
@@ -143,15 +174,17 @@ class Engine:
             upd = {"now": 1} if t["now"] else {}
             if (d.get("ask") or "").strip():
                 upd["ask"] = d["ask"].strip()[:200]
-            if other["state"] != "building":                      # a running one picks it up when it finishes
-                upd["state"] = "queued"
+            if other["state"] not in ("building", "discussing"):  # a running one picks it up when it finishes
+                upd |= {"state": "discussing" if mode == "ask" else "queued", "mode": mode}
             if other["review_state"] == "open":                   # it isn't right yet: off the review list for now
                 upd["review_state"] = None
             if upd:
                 db.update_thread(f, **upd)
         else:
             db.update_thread(t["id"], title=(d.get("title") or "")[:60] or "Untitled", size=d.get("size"),
-                             ask=(d.get("ask") or "").strip()[:200] or None, state="queued")
+                             ask=(d.get("ask") or "").strip()[:200] or None, mode=mode,
+                             state="discussing" if mode == "ask" else "queued")
+        self.chat_wake.set()
         self.build_wake.set()
 
     def _chat_failed(self, t: dict, r: claude.Result) -> None:
@@ -238,8 +271,8 @@ class Engine:
             if (d.get("ask") or "").strip():
                 db.update_thread(t["id"], ask=d["ask"].strip()[:200])
             t = db.thread(t["id"])
-            reply = (d.get("summary") or d.get("reply") or claude.without_json(r.text)).strip()[:2000] or "(no reply)"
-            details = (d.get("details") or "").strip()[:8000]
+            reply = (d.get("reply") or d.get("summary") or claude.without_json(r.text)).strip()[:4000] or "(no reply)"
+            details = ""
             if d.get("finished") is False:                    # it needs my decision: park the work so far
                 stashed = gitops.stash(p, t["id"])
                 db.add_message(t["id"], "claude", reply, details=details)
@@ -341,8 +374,9 @@ class Engine:
         return tid
 
     def add_message(self, thread_id: int, text: str, context: dict | None = None,
-                    attachments: list[tuple[str, bytes]] | None = None, now: bool = False) -> None:
-        """Enter sends for tonight, Ctrl+Enter for now. Either way it goes in the thread's next run."""
+                    attachments: list[tuple[str, bytes]] | None = None, now: bool = False,
+                    keep_ask: bool = False) -> None:
+        """Ask mode: answered straight away. Build mode: Enter sends for tonight, Ctrl+Enter for now."""
         t = db.thread(thread_id)
         mid = db.add_message(thread_id, "me", text, context)
         if attachments:
@@ -356,11 +390,15 @@ class Engine:
             with db.connect() as c:
                 c.execute("UPDATE messages SET attachments = ? WHERE id = ?", (json.dumps(names), mid))
         upd: dict = {}
-        if t["state"] != "triage":                  # what I'm asking now, in my words until the next run sums it up
+        if t["state"] != "triage" and not keep_ask:   # what I'm asking now, in my words until the next run sums it up
             first = text.strip().splitlines()[0] if text.strip() else ""
             upd["ask"] = first[:140] + ("…" if len(first) > 140 or "\n" in text.strip() else "")
-        if t["state"] in ("waiting", "done"):
+        if t["state"] in ("waiting", "done") and t["mode"] == "ask":
+            upd["state"] = "discussing"
+        elif t["state"] in ("waiting", "done"):
             upd |= {"state": "queued", "now": int(now)}
+        elif t["state"] == "discussing":
+            pass                                      # answered after the current answer
         elif t["state"] == "building":
             upd["now"] = int(now)                     # for the run that follows this one
         elif now:
@@ -372,7 +410,16 @@ class Engine:
         self.build_wake.set()
 
     def close(self, thread_id: int) -> None:
+        """Resolve (ask mode) or ✕: off the board, nothing to build."""
         db.update_thread(thread_id, state="done", now=0)
+
+    def set_mode(self, thread_id: int, mode: str) -> None:
+        db.update_thread(thread_id, mode="ask" if mode == "ask" else "build")
+
+    def build_it(self, thread_id: int, now: bool = False) -> None:
+        """The Build button: build what we've discussed (tonight, or now)."""
+        db.update_thread(thread_id, mode="build")
+        self.add_message(thread_id, "Go ahead and build it, as we discussed.", now=now, keep_ask=True)
 
     def run_now(self, thread_id: int) -> None:
         db.update_thread(thread_id, now=1)

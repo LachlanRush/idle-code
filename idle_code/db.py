@@ -16,7 +16,8 @@ CREATE TABLE IF NOT EXISTS threads (
   project TEXT NOT NULL,
   title TEXT NOT NULL DEFAULT '',   -- the main idea, at most 5 words
   ask TEXT,                         -- what I'm asking for now, one line (my latest request in the thread)
-  state TEXT NOT NULL,              -- triage | queued | building | waiting (answered) | done (closed)
+  mode TEXT NOT NULL DEFAULT 'build', -- ask: messages are answered straight away, read-only | build: changes, tonight or now
+  state TEXT NOT NULL,              -- triage | discussing (ask mode, being answered) | queued | building | waiting (answered) | done
   now INTEGER NOT NULL DEFAULT 0,   -- build straight away, not only at night
   session_id TEXT,                  -- the thread's Claude session, resumed by every run
   size TEXT,                        -- S / M / L from triage (metrics only)
@@ -96,8 +97,11 @@ def init(projects: list[str]) -> None:
         c.executescript(SCHEMA)
         if "details" not in {r["name"] for r in c.execute("PRAGMA table_info(messages)")}:
             c.execute("ALTER TABLE messages ADD COLUMN details TEXT")
-        if "ask" not in {r["name"] for r in c.execute("PRAGMA table_info(threads)")}:
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(threads)")}
+        if "ask" not in cols:
             c.execute("ALTER TABLE threads ADD COLUMN ask TEXT")
+        if "mode" not in cols:
+            c.execute("ALTER TABLE threads ADD COLUMN mode TEXT NOT NULL DEFAULT 'build'")
         have = {r["slug"] for r in c.execute("SELECT slug FROM projects")}
         top = c.execute("SELECT COALESCE(MAX(priority), -1) FROM projects").fetchone()[0]
         for slug in projects:

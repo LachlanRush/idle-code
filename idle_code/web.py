@@ -47,10 +47,10 @@ def create_app(engine: Engine) -> FastAPI:
         for slug in order:
             pending, answered = [], []
             for t in [t for t in open_threads if t["project"] == slug]:
-                item = {**{k: t[k] for k in ("id", "title", "ask", "state", "now", "resume", "created_at", "updated_at")},
+                item = {**{k: t[k] for k in ("id", "title", "ask", "mode", "state", "now", "resume", "created_at", "updated_at")},
                         "messages": [{k: m[k] for k in ("id", "author", "text", "details", "attachments", "created_at")}
                                      for m in db.messages(t["id"])]}
-                (answered if t["state"] == "waiting" else pending).append(item)
+                (answered if t["state"] in ("waiting", "discussing") else pending).append(item)
             pending.sort(key=lambda i: (i["state"] != "building", not i["now"], i["created_at"]))
             answered.sort(key=lambda i: -i["updated_at"])
             cols.append({"slug": slug, "pending": pending, "answered": answered,
@@ -94,6 +94,21 @@ def create_app(engine: Engine) -> FastAPI:
     def now(tid: int):
         check_thread(tid)
         engine.run_now(tid)
+        return {"ok": True}
+
+    class Mode(BaseModel):
+        mode: str
+
+    @app.post("/api/threads/{tid}/mode")
+    def mode(tid: int, body: Mode):
+        check_thread(tid)
+        engine.set_mode(tid, body.mode)
+        return {"ok": True}
+
+    @app.post("/api/threads/{tid}/build")
+    def build_it(tid: int):
+        check_thread(tid)
+        engine.build_it(tid)
         return {"ok": True}
 
     @app.post("/api/threads/{tid}/close")

@@ -3,7 +3,6 @@
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 let board = null, tab = localStorage.getItem("tab");
-const more = new Set();       // replies showing their details
 
 async function api(path, opts = {}) {
   const r = await fetch(path, opts);
@@ -39,33 +38,28 @@ function md(text) {
 
 
 // A card: the title (main idea, ≤5 words), what I'm asking now, and Claude's latest reply. Nothing else.
+// Open cards have an Ask / Build switch: Ask answers straight away; Build sends for tonight (Ctrl+Enter: now).
 function card(t, project) {
-  const pending = t.state !== "waiting";
+  const open = t.state === "waiting" || t.state === "discussing", answering = t.state === "discussing";
   const ms = t.messages, reply = [...ms].reverse().find((m) => m.author === "claude");
   const mine = ms.filter((m) => m.author === "me").map((m) => m.text).pop() || "";
-  const title = t.title || "New ticket", ask = t.ask || mine;
+  const title = t.title || "New ticket", ask = t.ask || mine, asking = t.mode === "ask";
   const head = `<div class="top">
       <span class="title">${esc(title)}</span>
-      ${t.state === "building" ? `<span class="chip building">Running</span>` : ""}
-      ${pending && !t.now && t.state !== "building" ? `<button class="icon" data-now="${t.id}" title="Run now">⚡</button>` : ""}
-      ${pending && t.state !== "building" ? `<button class="icon" data-close="${t.id}" title="Close">✕</button>` : ""}
+      ${t.state === "building" || answering ? `<span class="chip building">Running</span>` : ""}
+      ${open ? `<span class="switch" data-id="${t.id}"><button class="${asking ? "on" : ""}" data-mode="ask">Ask</button><button class="${asking ? "" : "on"}" data-mode="build">Build</button></span>` : ""}
+      ${!open && !t.now && t.state !== "building" ? `<button class="icon" data-now="${t.id}" title="Run now">⚡</button>` : ""}
+      ${!open && t.state !== "building" ? `<button class="icon" data-close="${t.id}" title="Throw away">✕</button>` : ""}
     </div>`;
-  const form = pending ? "" : `
+  const body = !open ? "" : answering ? `<div class="reply thinking">Thinking…</div>` : reply ? `<div class="reply"><div class="body">${md(reply.text)}</div></div>` : "";
+  const form = !open ? "" : `
     <form class="send" data-thread="${t.id}" data-key="t${t.id}">
-      <textarea name="text" rows="1" placeholder="Reply · Enter: tonight · Ctrl+Enter: now"></textarea>
+      <textarea name="text" rows="1" placeholder="${asking ? "Ask · Enter to send" : "Reply · Enter: tonight · Ctrl+Enter: now"}"></textarea>
       <div class="row"><label class="file">📎<input type="file" name="files" multiple></label><span class="files"></span>
-        <button type="button" class="ghost" data-close="${t.id}">Close</button></div>
+        ${asking ? `<button type="button" class="ghost" data-close="${t.id}" title="Nothing to build: take it off the board">Resolve</button>`
+                 : `<button type="button" data-build="${t.id}" title="Build what we've discussed, tonight">Build</button>`}</div>
     </form>`;
-  const answered = reply && !pending ? reply_(reply) : "";   // a pending card's reply is still to come
-  return `<div class="card ${t.state}">${head}${ask ? `<div class="ask">${esc(ask)}</div>` : ""}${answered}${form}</div>`;
-}
-
-function reply_(m) {
-  const open = more.has(m.id);
-  const details = !m.details ? "" : open
-    ? `<div class="details body">${md(m.details)}</div><button class="link" data-details="${m.id}">Less</button>`
-    : `<button class="link" data-details="${m.id}">More</button>`;
-  return `<div class="reply"><div class="body">${md(m.text)}</div>${details}</div>`;
+  return `<div class="card ${t.state}">${head}${ask ? `<div class="ask">${esc(ask)}</div>` : ""}${body}${form}</div>`;
 }
 
 function saveForms() {
@@ -166,7 +160,13 @@ document.addEventListener("click", async (e) => {
   }
   if (el("[data-now]")) { await post(`/api/threads/${el("[data-now]").dataset.now}/now`); return loadBoard(); }
   if (el("button[data-close]")) { await post(`/api/threads/${el("button[data-close]").dataset.close}/close`); return loadBoard(); }
-  if (el("[data-details]")) { const id = +el("[data-details]").dataset.details; more.has(id) ? more.delete(id) : more.add(id); return render(); }
+  if (el(".switch [data-mode]")) {
+    const sw = el(".switch"), mode = el("[data-mode]").dataset.mode;
+    board.projects.forEach((p) => p.answered.forEach((t) => { if (t.id === +sw.dataset.id) t.mode = mode; }));
+    render();
+    return post(`/api/threads/${sw.dataset.id}/mode`, {mode});
+  }
+  if (el("[data-build]")) { await post(`/api/threads/${el("[data-build]").dataset.build}/build`); return loadBoard(); }
   if (el("#review-btn")) { $("#review").hidden = false; return loadReview(); }
   // Done: close the list; ticked and backend work moves to main and is released in the background.
   if (el("#review-done")) { $("#review").hidden = true; post("/api/review/done").catch(() => {}); return loadBoard(); }
@@ -190,4 +190,11 @@ document.addEventListener("change", (e) => {
 });
 
 loadBoard();
-setInterval(() => { if (!document.hidden && !document.activeElement?.matches?.("textarea, input")) loadBoard(); }, 10000);
+// Every 10 s; every 2 s while something is being answered, so ask mode feels like a chat.
+let lastPoll = 0;
+setInterval(() => {
+  const busy = board?.projects.some((p) => p.answered.some((t) => t.state === "discussing") || p.pending.some((t) => t.state === "triage"));
+  if (document.hidden || document.activeElement?.matches?.("textarea, input") || Date.now() - lastPoll < (busy ? 2000 : 10000)) return;
+  lastPoll = Date.now();
+  loadBoard();
+}, 1000);

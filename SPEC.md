@@ -45,17 +45,24 @@ Out (unless I ask):
 - **Review point**: one short line I can check by hand, e.g. "Audio no longer pops when skipping on the phone".
   Claude adds one only for things it can't check better than me: UI, how something feels, audio. Backend changes get none.
 
-## 4. Thread states
+## 4. Thread states and modes
 
 ```
-New → Sorting → Waiting (tonight, or now) → Running → Open (an answer or a question) → (I reply: back to Waiting) or Closed (hidden)
+New → Sorting ─┬→ ask:   Answering (straight away) → Open ⇄ Answering …  Resolve → Closed
+               └→ build: Waiting (tonight, or now) → Running → Closed (done) or Open (it needs my decision)
+Open, Build button → Waiting
 ```
 
-- **Waiting**: waiting for its run. Sent with Enter it waits for tonight; Ctrl+Enter (or ⚡ on the card) runs it now.
-- **Open**: Claude has replied with an answer or a decision it needs from me. It stays until I reply or close it.
-- A finished change closes itself: its review point (if any) is on the review list, which is where I check it worked. Something only I can do (unlock the phone, export a file) is a reply like any other, with attachments.
+- Every thread has a **mode**, shown as an **Ask / Build** switch on open cards:
+  - **Ask**: like a chat. Each message is answered straight away, any time of day, read-only. For questions,
+    research and plan-only tickets.
+  - **Build**: changes. Enter sends for tonight; Ctrl+Enter (or ⚡ on the card) runs it now.
+- **Open**: Claude has answered, or a build needs my decision. It stays until I act: in Ask mode, **Resolve** takes it
+  off the board (nothing to build); in Build mode, **Build** sends the conversation to be built tonight.
+- A finished change closes itself: its review point (if any) is on the review list, which is where I check it worked.
+  Something only I can do (unlock the phone, export a file) is a reply like any other, with attachments.
 - Failing isn't a state. Claude keeps working until it's done; it asks only when a real decision is needed.
-- Closed threads disappear. Closing doesn't affect review points (§8).
+- ✕ on a waiting card throws it away. Closed threads disappear; closing doesn't affect review points (§8).
 
 ## 5. Sorting
 
@@ -64,17 +71,18 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
 - Claude gets the ticket and a short list of recent threads for the project: title, what was changed, any open review
   point. It decides:
   - **follow-up of thread #N**, or new;
-  - a short title;
+  - **ask** (a question, research, an opinion, a plan) or **build** (a change);
+  - a title (at most 5 words) and the ask (one line);
   - size: S / M / L (for metrics only).
-- A follow-up resumes thread #N's Claude session, so it knows what was tried before. If that session is too old or too
-  long, a new session starts with a summary of #N and its commits instead.
-- If triage misses a link, Claude still sees the earlier commit in `dev`'s history.
+- A follow-up resumes thread #N's Claude session, so it knows what was tried before.
+- If sorting misses a link, Claude still sees the earlier commit in `dev`'s history.
 
 ## 6. Replies
 
-- Each reply from Claude is a **summary** (1–3 short sentences, ending with anything it needs from me) and optional
-  **details**: condensed facts as short lines, no fluff, behind **More** on the card.
-- A reply in a thread resumes the same Claude session.
+- One reply per run: as short as possible, as long as it needs to be. Facts only, no headings or padding, ending with
+  anything Claude needs from me.
+- Ask-mode runs are read-only and don't wait for the usage check or for a build to finish; they run alongside.
+- A reply in a thread resumes the same Claude session, in either mode.
 
 ## 7. Runs
 
@@ -138,7 +146,7 @@ line (the documented source) does not run in headless runs.
   the buffer is for: start at 2 % of weekly, then set it from the metrics.
 - Using two 5-hour windows in one night comes later.
 
-**Metrics, per run:** thread, kind (triage / build / probe), size, start and end usage for both windows,
+**Metrics, per run:** thread, kind (triage / ask / build / probe), size, start and end usage for both windows,
 tokens, Claude's cost estimate, duration, outcome.
 
 ## 10. Project settings
@@ -228,7 +236,8 @@ The idle-code page is reachable only over Tailscale.
 - In a tab: a new-ticket box with attachments, then two columns: **Open** (left) and **Waiting** (right). A card
   shows a **title** (the main idea, at most 5 words, set by sorting), the **ask** (what I'm asking now, one line: my
   words when I reply, summed up by the next run), and on open cards Claude's latest reply under a divider.
-- Sending: **Enter** = tonight, **Ctrl+Enter** = now, **Shift+Enter** = new line. Waiting cards show only "Running" when one is running, and have ⚡ (run now; gone once it will run now) and ✕
+- Sending: in Ask mode **Enter** sends and it's answered straight away; in Build mode **Enter** = tonight,
+  **Ctrl+Enter** = now. **Shift+Enter** = new line. Waiting cards show only "Running" when one is running, and have ⚡ (run now; gone once it will run now) and ✕
   (close); open cards have a reply box and **Close**.
 - The review list (§8).
 - A small usage line: today's weekly-share use, 5-hour use, and what's running.

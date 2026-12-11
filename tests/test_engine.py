@@ -141,12 +141,12 @@ def test_enter_waits_for_tonight_and_ctrl_enter_runs_now(setup, monkeypatch):
     tid = e.new_ticket("demo", "what colour is it?", now=True)
     script.append({"kind": "triage", "data": {"title": "Colour?"}})
     e.chat_step()
-    script.append({"kind": "build", "data": {"ask": "Say what colour it is", "summary": "It's red.", "details": "- app.txt: colour = red",
+    script.append({"kind": "build", "data": {"ask": "Say what colour it is", "reply": "It's red.",
                                              "finished": True, "review_point": None}})
     assert e.build_step()
     t = db.thread(tid)
     last = db.messages(tid)[-1]
-    assert t["state"] == "waiting" and t["now"] == 0 and last["text"] == "It's red." and last["details"].startswith("- ")
+    assert t["state"] == "waiting" and t["now"] == 0 and last["text"] == "It's red."
     assert t["ask"] == "Say what colour it is"
     assert sh(repo, "git", "log", "--oneline").count("\n") == 0      # an answer: nothing committed
 
@@ -158,3 +158,31 @@ def test_enter_waits_for_tonight_and_ctrl_enter_runs_now(setup, monkeypatch):
                    "data": {"reply": "Blue now.", "finished": True, "review_point": "It looks blue"}})
     assert e.build_step()
     assert db.thread(tid)["state"] == "done" and [i["id"] for i in e.review_items()] == [tid]   # closed itself
+
+
+def test_ask_mode_answers_straight_away_then_build_sends_it(setup, monkeypatch):
+    e, repo, origin, script = setup
+    monkeypatch.setattr(budget, "in_night", lambda *a: False)
+    tid = e.new_ticket("demo", "how would we make it themeable?")
+    script.append({"kind": "triage", "data": {"kind": "ask", "title": "Themes", "ask": "Plan themes"}})
+    e.chat_step()
+    assert db.thread(tid)["state"] == "discussing" and db.thread(tid)["mode"] == "ask"
+    script.append({"kind": "ask", "data": {"ask": "Plan themes", "reply": "A colours table in app.txt."}})
+    e.chat_step()                                                       # answered now, not tonight
+    t = db.thread(tid)
+    assert t["state"] == "waiting" and db.messages(tid)[-1]["text"] == "A colours table in app.txt."
+
+    e.add_message(tid, "and dark?")                                     # still asking: answered straight away
+    assert db.thread(tid)["state"] == "discussing"
+    script.append({"kind": "ask", "data": {"ask": "Add dark too", "reply": "Yes, a second table."}})
+    e.chat_step()
+    assert db.thread(tid)["state"] == "waiting" and db.thread(tid)["ask"] == "Add dark too"
+
+    e.build_it(tid)                                                     # the Build button: tonight
+    t = db.thread(tid)
+    assert t["state"] == "queued" and t["mode"] == "build" and t["ask"] == "Add dark too" and not e.build_step()
+    e.run_now(tid)
+    script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = red\ndark = black\n"),
+                   "data": {"reply": "Added a dark table.", "review_point": "Dark looks right"}})
+    assert e.build_step()
+    assert db.thread(tid)["state"] == "done" and [i["id"] for i in e.review_items()] == [tid]
