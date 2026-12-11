@@ -156,8 +156,11 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
     (run_dir / "prompt.md").write_text(prompt)
     (run_dir / "system.md").write_text(system)
     name = f"idle-{p.short}-{kind}-{uuid.uuid4().hex[:6]}"
+    # Ask runs use Claude's own plan mode, so it knows from the start it's there to answer and plan, not change
+    # anything; the read-only mount keeps changes impossible either way.
+    perms = "--permission-mode plan" if kind == "ask" else "--dangerously-skip-permissions"
     claude = ("claude -p \"$(cat /idle/prompt.md)\" --append-system-prompt \"$(cat /idle/system.md)\""
-              f" --model {shlex.quote(model)} --dangerously-skip-permissions --strict-mcp-config"
+              f" --model {shlex.quote(model)} {perms} --strict-mcp-config"
               " --output-format stream-json --verbose")
     if session_id:
         claude += f" --resume {shlex.quote(session_id)}"

@@ -83,7 +83,8 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
 
 - One reply per run: as short as possible, as long as it needs to be. Facts only, no headings or padding, ending with
   anything Claude needs from me.
-- Ask-mode runs are read-only and don't wait for the usage check or for a build to finish; they run alongside.
+- Ask-mode runs use Claude's plan mode, with the project mounted read-only as well. They don't wait for the usage
+  check or for a build to finish; they run alongside.
 - A reply in a thread resumes the same Claude session, in either mode.
 
 ## 7. Runs
