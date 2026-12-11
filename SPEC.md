@@ -52,8 +52,8 @@ New → Sorting → Pending (tonight, or now) → Running → Answered → (I re
 ```
 
 - **Pending**: waiting for its run. Sent with Enter it waits for tonight; Ctrl+Enter (or ⚡ on the card) runs it now.
-- **Answered**: Claude has replied: an answer, what it changed, or a decision it needs from me. It stays until I reply
-  or close it. Something only I can do (unlock the phone, export a file) is a reply like any other, with attachments.
+- **Answered**: Claude has replied with an answer or a decision it needs from me. It stays until I reply or close it.
+- A finished change closes itself: its review point (if any) is on the review list, which is where I check it worked. Something only I can do (unlock the phone, export a file) is a reply like any other, with attachments.
 - Failing isn't a state. Claude keeps working until it's done; it asks only when a real decision is needed.
 - Closed threads disappear. Closing doesn't affect review points (§8).
 
@@ -92,7 +92,7 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
   2. runs the project's **deploy dev** command (§10), so the Pi always runs a commit that is on `dev`. Then it checks
      the deploy actually runs (for music-hunter: `pi code` says pushed code, not "failed"). If not, the build isn't
      finished and Claude carries on fixing it;
-  3. moves the thread to **Answered** with Claude's reply.
+  3. closes the thread (Claude's reply is kept with it); any review point goes on the review list.
 - Claude never pushes, deploys or releases; idle-code does all of those itself (§11).
 
 ## 8. Review session

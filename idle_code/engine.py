@@ -284,12 +284,16 @@ class Engine:
             t["session_id"] = r.session_id
         return r
 
-    def _after_run(self, t: dict) -> dict:
-        """Messages I sent while it ran go in a next run (with the 'now' they were sent with); otherwise it's answered."""
-        return {"state": "queued"} if db.unseen_messages(t["id"]) else {"state": "waiting", "now": 0}
+    def _after_run(self, t: dict, done: bool = False) -> dict:
+        """Messages I sent while it ran go in a next run (with the 'now' they were sent with). Otherwise a finished change
+        closes itself (any review point is on the review list), and an answer or a question waits for me."""
+        if db.unseen_messages(t["id"]):
+            return {"state": "queued"}
+        return {"state": "done" if done else "waiting", "now": 0}
 
     def _finish(self, t: dict, summary: str, review_point: str | None, changed: bool = True, details: str = "") -> None:
-        """Answered. Anything with a review point (new, or from an earlier attempt) goes (back) on the review list."""
+        """A change is done and closes itself; an answer waits for me. Anything with a review point (new, or from an
+        earlier attempt) goes (back) on the review list."""
         db.add_message(t["id"], "claude", summary, details=details)
         point = (review_point or "").strip() or None
         if not point and t["review_point"] and changed:
@@ -298,7 +302,7 @@ class Engine:
                 point += " (another attempt)"
         review_state = "open" if point and changed else t["review_state"]
         db.update_thread(t["id"], summary=summary[:300], review_point=point or t["review_point"],
-                         review_state=review_state, resume=0, attempts=0, **self._after_run(t))
+                         review_state=review_state, resume=0, attempts=0, **self._after_run(t, done=changed))
 
     # --- feedback boxes ----------------------------------------------------------------------------------------------
 

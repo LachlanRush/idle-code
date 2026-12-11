@@ -55,7 +55,7 @@ def test_build_then_review_to_main(setup):
                    "data": {"reply": "Now blue", "finished": True, "review_point": "It looks blue"}})
     assert e.build_step()
     t = db.thread(tid)
-    assert t["state"] == "waiting" and t["review_state"] == "open" and t["session_id"] == "s1"
+    assert t["state"] == "done" and t["review_state"] == "open" and t["session_id"] == "s1"
     assert sh(origin, "git", "log", "-1", "--format=%s", "dev") == f"#{tid} Blue"
 
     assert e.finish_review("demo")["moved"] == []          # not ticked yet
@@ -82,7 +82,7 @@ def test_question_from_build_waits_then_answer_continues(setup):
     script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = green\n"),
                    "data": {"reply": "Green", "review_point": None}})
     e.build_step()
-    assert db.thread(tid)["state"] == "waiting"
+    assert db.thread(tid)["state"] == "done"
     assert sh(repo, "git", "show", "--name-only", "--format=", "HEAD").split() == ["app.txt", "half.txt"]
 
 
@@ -157,6 +157,4 @@ def test_enter_waits_for_tonight_and_ctrl_enter_runs_now(setup, monkeypatch):
     script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
                    "data": {"reply": "Blue now.", "finished": True, "review_point": "It looks blue"}})
     assert e.build_step()
-    assert db.thread(tid)["state"] == "waiting" and [i["id"] for i in e.review_items()] == [tid]
-    e.close(tid)
-    assert db.thread(tid)["state"] == "done" and [i["id"] for i in e.review_items()] == [tid]
+    assert db.thread(tid)["state"] == "done" and [i["id"] for i in e.review_items()] == [tid]   # closed itself
