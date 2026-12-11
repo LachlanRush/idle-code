@@ -28,7 +28,7 @@ A final message ending in this JSON block, and nothing after it:
 ```json
 {"summary": "<one line: what changed>",
  "review_point": "<one short line I can check by hand on my phone, or null>",
- "question": "<a question that needs my decision, or null>"}
+ "question": "<a question that needs my decision, in a few sentences with your recommendation, or null>"}
 ```
 
 Give a review point for every change I can see or hear in the app (layout, wording, behaviour of controls, audio,
