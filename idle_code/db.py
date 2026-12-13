@@ -141,6 +141,54 @@ def add_message(thread_id: int, author: str, text: str, context: dict | None = N
         return mid
 
 
+def split_merged_reports() -> list[tuple[int, int]]:
+    """Repair: sorting used to merge a report (+ menu) into the very chat it reports on, and the replies to it went on
+    there too. Move the report and everything after it back to its own ticket, which carries on where that left off
+    (state, mode, ask); the reported chat goes back to Plan. Both start fresh from their own messages. Returns
+    [(chat, report ticket)]. Runs once per case: the report ticket isn't merged afterwards."""
+    done = []
+    with connect() as c:
+        for (mid,) in c.execute("SELECT DISTINCT merged_into FROM threads WHERE state = 'merged' "
+                                "AND merged_into IS NOT NULL").fetchall():
+            m = c.execute("SELECT * FROM threads WHERE id = ?", (mid,)).fetchone()
+            if not m or m["state"] == "building" or m["stashed"] or m["resume"]:
+                continue
+            ref = f"{m['project']} #{m['id']}"
+            first = next((x for x in c.execute("SELECT * FROM messages WHERE thread_id = ? AND context IS NOT NULL "
+                                               "ORDER BY id", (mid,)).fetchall()
+                          if (json.loads(x["context"]) or {}).get("report_of") == ref), None)
+            if not first:
+                continue
+            # The report's own ticket: the one merged in that was created with it.
+            r = c.execute("SELECT * FROM threads WHERE state = 'merged' AND merged_into = ? AND project = ? "
+                          "ORDER BY ABS(created_at - ?) LIMIT 1", (mid, m["project"], first["created_at"])).fetchone()
+            if not r or abs(r["created_at"] - first["created_at"]) > 10:
+                continue
+            c.execute("BEGIN")
+            c.execute("DELETE FROM messages WHERE thread_id = ? AND id >= ? AND author = 'idle' "
+                      "AND text LIKE 'New message added here%'", (m["id"], first["id"]))
+            c.execute("UPDATE messages SET thread_id = ? WHERE thread_id = ? AND id >= ?",
+                      (r["id"], m["id"], first["id"]))
+            c.execute("UPDATE runs SET thread_id = ? WHERE thread_id = ? AND started_at >= ?",
+                      (r["id"], m["id"], first["created_at"]))
+            t = now()
+            title = r["title"] or f"Report on #{m['id']}"
+            c.execute("UPDATE threads SET merged_into = NULL, related = ?, title = ?, state = ?, mode = ?, now = ?, "
+                      "ask = ?, asked_by = ?, size = COALESCE(size, ?), session_id = NULL, updated_at = ? WHERE id = ?",
+                      (json.dumps([m["id"]]), title, m["state"], m["mode"], m["now"], m["ask"], m["asked_by"],
+                       m["size"], t, r["id"]))
+            c.execute("UPDATE threads SET state = 'waiting', mode = 'ask', now = 0, ask = NULL, asked_by = NULL, "
+                      "session_id = NULL, updated_at = ? WHERE id = ?", (t, m["id"]))
+            for tid, text in ((r["id"], f"Split back out of #{m['id']}: sorting had put this report into the chat it "
+                                        "reports on."),
+                              (m["id"], f"Moved the report on this chat, and the replies after it, to #{r['id']}.")):
+                c.execute("INSERT INTO messages (thread_id, author, text, seen_by_claude, created_at) "
+                          "VALUES (?, 'idle', ?, 1, ?)", (tid, text, t))
+            c.execute("COMMIT")
+            done.append((m["id"], r["id"]))
+    return done
+
+
 def update_thread(thread_id: int, **fields) -> None:
     if not fields:
         return

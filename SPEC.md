@@ -83,7 +83,9 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
   - size: S / M / L (for metrics only).
 - A new ticket is always a thread of its own. Sorting never moves it into another thread or changes another thread's
   state, mode or review point. (It used to merge follow-ups into the earlier thread; a plain question once pulled a
-  queued build back to Plan that way. Old merged tickets are kept, pointing where they went.)
+  queued build back to Plan that way. Old merged tickets are kept, pointing where they went. A report that was merged into the very chat it
+  reports on is split back out on start: it and everything after it go back to its own ticket, which carries on
+  where that left off, and the chat goes back to Plan.)
 - Related is context, kept in the backend only: nothing about it shows on the page. The new thread's first run (Plan
   or build) gets each related thread's conversation (its details and every message, up to ~8k characters each, keeping
   the start and the end), so it knows what was asked, answered and tried before; their commits are in `dev`'s history.

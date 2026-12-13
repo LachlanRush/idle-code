@@ -86,7 +86,10 @@ class Engine:
     # --- lifecycle --------------------------------------------------------------------------------------------------
 
     def recover(self) -> None:
-        """After a restart: a build that was running is resumed first."""
+        """After a restart: a build that was running is resumed first. Reports merged into the chat they report on
+        (before sorting stopped merging) are split back out."""
+        for chat, rep in db.split_merged_reports():
+            log.info("split report #%s back out of #%s", rep, chat)
         for t in db.threads("state = 'building'"):
             db.update_thread(t["id"], state="queued", resume=1)
             db.add_message(t["id"], "idle", "idle-code restarted during this run; it carries on next time.")

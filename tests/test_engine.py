@@ -530,3 +530,45 @@ def test_transcript_summary_one_line_and_related_capped(setup, monkeypatch):
     db.update_thread(b, related=f"[{a}, 12345]")                       # a thread that's gone is skipped
     ctx = engine.related_context(db.thread(b))
     assert "# demo #" in ctx and "(cut)" in ctx and ctx.rstrip().endswith("end") and len(ctx) < 1400
+
+
+def test_report_merged_into_its_own_chat_is_split_back_out(setup):
+    """Before sorting stopped merging, a report was merged into the chat it reports on and the replies went on there
+    (#35 into #33). On start the report and everything after it go back to its own ticket; other merges stay."""
+    e, repo, origin, script = setup
+    db.init(["demo", "idle-code"])
+    chat = db.new_thread("idle-code", "waiting", "Skill-like multi-stage tooling")
+    db.add_message(chat, "me", "plan some tools")
+    db.add_message(chat, "claude", "a long plan")
+    db.update_thread(chat, mode="ask", session_id="s-chat")
+    early = db.start_run("idle-code", "ask", chat, "opus", None, None, "")
+    other = db.new_thread("idle-code")                                         # a plain follow-up merge: left alone
+    db.add_message(chat, "me", "a follow-up, not a report")
+    db.update_thread(other, state="merged", merged_into=chat)
+    rep = db.new_thread("idle-code")
+    first = db.add_message(chat, "me", "too long", {"report_of": f"idle-code #{chat}"})
+    db.update_thread(rep, state="merged", merged_into=chat)
+    db.add_message(chat, "idle", "New message added here (sorted as a follow-up of #%d)." % chat)
+    late = db.start_run("idle-code", "ask", chat, "opus", None, None, "")
+    db.add_message(chat, "claude", "agreed, shorter")
+    db.add_message(chat, "me", "Go ahead and build it")
+    db.update_thread(chat, state="queued", mode="build", ask="Shorter replies")
+
+    e.recover()
+    c, r = db.thread(chat), db.thread(rep)
+    assert [m["text"] for m in db.messages(chat)] == [
+        "plan some tools", "a long plan", "a follow-up, not a report", f"Moved the report on this chat, and the replies after it, to #{rep}."]
+    assert (c["state"], c["mode"], c["ask"], c["session_id"]) == ("waiting", "ask", None, None)
+    moved = db.messages(rep)
+    assert moved[0]["id"] == first and [m["text"] for m in moved][1:-1] == [
+        "agreed, shorter", "Go ahead and build it"]
+    assert moved[-1]["author"] == "idle" and f"#{chat}" in moved[-1]["text"]
+    assert (r["state"], r["mode"], r["ask"], r["merged_into"], r["related"], r["session_id"], r["title"]) == (
+        "queued", "build", "Shorter replies", None, f"[{chat}]", None, f"Report on #{chat}")
+    with db.connect() as conn:
+        runs = dict(conn.execute("SELECT id, thread_id FROM runs").fetchall())
+    assert runs[early] == chat and runs[late] == rep
+    assert db.thread(other)["state"] == "merged"
+
+    e.recover()                                                                # only once
+    assert len(db.messages(chat)) == 4 and len(db.messages(rep)) == len(moved)
