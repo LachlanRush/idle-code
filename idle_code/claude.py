@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import sqlite3
 import subprocess
 import time
 import uuid
@@ -12,6 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from . import config as cfgmod
+from . import db
 from .config import Config, Project
 
 
@@ -146,6 +148,16 @@ def docker_args(cfg: Config, p: Project, name: str, image: str, run_dir: Path, *
     return args + [image]
 
 
+CHATS_NOTE = """
+
+## idle-code's chats
+You're working on idle-code itself, so you can look up any of its chats, in every project: /idle/chats.db is a
+read-only SQLite copy of its threads, messages, commits and runs, taken as this run started (query it with python3's
+sqlite3). Look only when you need to: a chat or report I mention, an earlier conversation, what a run was told. A
+merged thread's messages are in the thread its merged_into points at; a report's message has report_of in its context.
+"""
+
+
 def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: str, session_id: str | None = None,
         readonly: bool = False, attachments: Path | None = None, timeout_s: int | None = None,
         log_path: Path | None = None, persist: bool = True) -> Result:
@@ -154,6 +166,12 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
     image, note = project_image(cfg, p) if kind == "build" else (cfg.container["base_image"], "")
     if note:
         prompt = note + "\n\n" + prompt
+    if p.slug == cfg.reports:                 # idle-code itself: its runs can look up any chat, when they need to
+        try:
+            db.copy_chats(run_dir / "chats.db")
+            system += CHATS_NOTE
+        except sqlite3.Error:
+            pass
     (run_dir / "prompt.md").write_text(prompt)
     (run_dir / "system.md").write_text(system)
     name = f"idle-{p.short}-{kind}-{uuid.uuid4().hex[:6]}"

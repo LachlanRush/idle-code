@@ -267,3 +267,24 @@ def kv_set(key: str, value: str) -> None:
     with connect() as c:
         c.execute("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                   (key, value))
+
+
+# --- the chats, for idle-code's own runs ----------------------------------------------------------------------------
+
+CHAT_TABLES = ("threads", "messages", "commits", "runs")
+
+
+def copy_chats(dest: Path) -> None:
+    """A copy of every project's chats (threads, messages, commits, runs; nothing else) as a plain SQLite file, for a
+    run on idle-code itself to look things up in when it needs to (SPEC.md §7)."""
+    with connect() as c:
+        out = sqlite3.connect(dest, isolation_level=None)
+        try:
+            c.backup(out)
+            out.execute("PRAGMA journal_mode=DELETE")         # no -wal/-shm needed: it's read on a read-only mount
+            for (name,) in out.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+                if name not in CHAT_TABLES and not name.startswith("sqlite_"):
+                    out.execute(f'DROP TABLE "{name}"')
+            out.execute("VACUUM")
+        finally:
+            out.close()

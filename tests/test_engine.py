@@ -422,3 +422,73 @@ def test_report_api(setup):
     assert c.post(f"/api/threads/{tid}/report", json={"text": "  "}).status_code == 400
     r = c.post(f"/api/threads/{tid}/report", json={"text": "bad"}).json()
     assert r["project"] == "idle-code" and db.thread(r["id"])["project"] == "idle-code"
+
+
+def test_report_is_always_a_chat_of_its_own(setup):
+    """A report names the chat it came from; sorting once joined it straight back into that chat. It never joins."""
+    e, repo, origin, script = setup
+    e.cfg.projects["idle-code"] = config.Project(slug="idle-code", short="ic", path=repo, network="none")
+    e.cfg.reports = "idle-code"
+    db.init(["demo", "idle-code"])
+    feature = e.new_ticket("idle-code", "skill-like multi-stage tooling?")
+    script.append({"kind": "triage", "data": {"title": "Skill-like multi-stage tooling", "kind": "ask"}})
+    script.append({"kind": "ask", "data": {"reply": "Could do."}})
+    e.chat_step(); e.chat_step()
+    before = [m["id"] for m in db.messages(feature)]
+
+    rid = e.report(feature, "the replies are far too long")
+    seen = {}
+    script.append({"kind": "triage", "check": lambda prompt: seen.setdefault("prompt", prompt),
+                   "data": {"follow_up_of": feature, "kind": "ask", "title": "Replies too long"}})
+    script.append({"kind": "ask", "data": {"reply": "Looking at it."}})
+    e.chat_step()
+    r = db.thread(rid)
+    assert r["state"] != "merged" and r["title"] == "Replies too long" and r["project"] == "idle-code"
+    assert [m["id"] for m in db.messages(feature)] == before                 # the reported chat is untouched
+    assert f"#{feature}" not in seen["prompt"].split("Recent threads")[1]     # sorting isn't offered it
+    e.chat_step()
+    assert db.messages(rid)[-1]["text"] == "Looking at it."
+
+
+def test_idle_code_runs_can_look_up_chats(monkeypatch, tmp_path):
+    """Runs on idle-code itself get /idle/chats.db (threads, messages, commits, runs; not kv) and are told about it;
+    other projects' runs get nothing."""
+    import json
+    import sqlite3
+    db.path().unlink(missing_ok=True)
+    db.init(["demo", "idle-code"])
+    tid = db.new_thread("demo", "waiting", "Tea")
+    db.add_message(tid, "me", "replies are too long")
+    db.kv_set("secret-ish", "x")
+    cfg = config.load(config.REPO / "config.example.toml")
+    monkeypatch.setattr(claude, "token", lambda cfg: "t")
+    seen = {}
+
+    class FakeDocker:
+        def __init__(self, cmd, stdout, **kw):
+            run_dir = Path(next(a for a in cmd if a.endswith(":/idle:ro"))[:-len(":/idle:ro")])
+            seen["files"] = sorted(f.name for f in run_dir.iterdir())
+            seen["system"] = (run_dir / "system.md").read_text()
+            if (run_dir / "chats.db").exists():
+                c = sqlite3.connect(f"file:{run_dir / 'chats.db'}?mode=ro", uri=True)
+                seen["tables"] = {r[0] for r in c.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+                seen["messages"] = [r[0] for r in c.execute("SELECT text FROM messages")]
+                c.close()
+            stdout.write(json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": "ok",
+                                     "session_id": "s"}) + "\n")
+            self.returncode = 0
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(claude.subprocess, "Popen", FakeDocker)
+    for slug in ("idle-code", "music-hunter"):
+        p = config.Project(slug=slug, short="x", path=tmp_path, network="none")
+        assert claude.run(cfg, p, kind="ask", prompt="hi", system="sys", model="opus",
+                          log_path=tmp_path / f"{slug}.jsonl").ok
+        seen[slug] = dict(seen)
+    ic, mh = seen["idle-code"], seen["music-hunter"]
+    assert ic["files"] == ["chats.db", "prompt.md", "system.md"]              # one plain file: no -wal / -shm
+    assert ic["tables"] == {"threads", "messages", "commits", "runs"} and ic["messages"] == ["replies are too long"]
+    assert "/idle/chats.db" in ic["system"]
+    assert mh["files"] == ["prompt.md", "system.md"] and "chats.db" not in mh["system"]

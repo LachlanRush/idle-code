@@ -231,13 +231,17 @@ class Engine:
         self.status["chat"] = f"sorting #{t['id']}"
         if t["title"]:                            # not a new ticket: one under way, submitted for build
             return self.ready_check(t)
-        recent = db.threads("project = ? AND id != ? AND state != 'merged' AND updated_at > ?",
-                            (p.slug, t["id"], time.time() - 30 * 86400))
+        msgs = db.unseen_messages(t["id"])
+        # A report (+ menu) is always a new chat of its own: it names the chat it came from, which isn't a link to it.
+        is_report = any((m["context"] or {}).get("report_of") for m in msgs)
+        recent = [] if is_report else db.threads("project = ? AND id != ? AND state != 'merged' AND updated_at > ?",
+                                                 (p.slug, t["id"], time.time() - 30 * 86400))
         lines = [f"- #{r['id']} [{STATE_WORDS.get(r['state'], r['state'])}] {r['title']}"
                  + (f" — asked: {r['ask']}" if r["ask"] else "") + (f" — {r['summary']}" if r["summary"] else "")
                  + (f" (review point: {r['review_point']})" if r["review_point"] else "") for r in recent[-20:]]
-        prompt = ("The new ticket:\n\n" + fmt_messages(db.unseen_messages(t["id"])) + "\n\nRecent threads in this "
-                  "project:\n" + ("\n".join(lines) if lines else "(none)"))
+        none = "(none: it's a report, which always starts a thread of its own)" if is_report else "(none)"
+        prompt = ("The new ticket:\n\n" + fmt_messages(msgs) + "\n\nRecent threads in this project:\n"
+                  + ("\n".join(lines) or none))
         model = self.cfg.models["triage"]
         r = self._record("triage", t, p, model, lambda logfile: claude.run(
             self.cfg, p, kind="triage", prompt=prompt, system=prompt_file("triage.md"), model=model, readonly=True,
@@ -247,7 +251,7 @@ class Engine:
             return
         d = r.data
         mode = "ask" if d.get("kind") == "ask" else "build"
-        f = d.get("follow_up_of")
+        f = None if is_report else d.get("follow_up_of")
         other = db.thread(f) if isinstance(f, int) and f != t["id"] else None
         if other and other["project"] == p.slug:
             db.move_messages(t["id"], f)

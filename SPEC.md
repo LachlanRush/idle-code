@@ -85,6 +85,9 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
   thread (its messages move there; the new ticket is kept as `merged`, pointing at it, and the page follows it there)
   and resumes thread #N's Claude session, so it knows what was tried before. Asking again for something a done thread
   already did is answered ("it's already there"), not built twice.
+- A ticket joins on what it asks for, not on what it mentions. A bug joins a feature's thread only when the bug is in
+  that feature. A report (§12) is always a thread of its own: sorting isn't shown other threads for it, and idle-code
+  ignores any follow-up it names.
 - An addition that arrives while its thread is building gets a run of its own straight after: a run only counts as
   seen the messages that existed when it started.
 - A run that continues the other mode's session is told which mode it's in (a build after a Plan chat ends with the
@@ -109,6 +112,10 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
 - **Where:** directly in the project's repository, on `dev`. idle-code owns it: I don't open project repositories
   myself any more, everything goes through idle-code. It keeps the project's local data, caches and `.venv` that
   tests and tools need.
+- **idle-code's own runs can look up any chat.** For runs on idle-code itself (the `[server] reports` project), each
+  run starts with a copy of every project's threads, messages, commits and runs at `/idle/chats.db` (read-only, in
+  the run's existing `/idle` folder; no new mount). Claude is told it's there and looks things up only when a chat or
+  report needs it. Other projects' runs get nothing of the kind.
 - **When it finishes,** Claude gives its reply, any review point, and whether it finished or needs my decision (then its
   work so far is stashed until I answer). If it changed files, idle-code:
   1. commits the thread's changes on `dev` as one commit, message `#<thread> <title>`;

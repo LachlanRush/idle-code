@@ -11,6 +11,10 @@ Decide:
   done. Never let a second thread start for something a listed thread already covers: it joins that thread, and its
   conversation carries on there. When two threads match, pick the one still in progress (open, queued, building) over a
   done one.
+  Join on what the ticket asks for, not on what it mentions: naming a chat, or being sent from one, doesn't make it
+  part of that chat. A bug joins a feature's thread only when the bug is in that feature; a bug about something else
+  (say, how long replies are) gets a thread of its own, even if it turned up while working on that feature. A report
+  (sent from a chat's + menu) is always new: leave follow_up_of null.
   If the thread it belongs to is done and already did what's asked (its summary says so, or the code shows it), choose
   "ask" for kind: I'll be told it's already there rather than have it built twice.
 - **kind**:
