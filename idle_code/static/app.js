@@ -216,9 +216,18 @@ function syncDock(t) {
 }
 
 // ---------- the page ----------
+let version = null;
+const drafting = () => [...document.querySelectorAll("textarea, input[type=text]")].some((t) => t.value.trim())
+  || [...document.querySelectorAll("input[type=file]")].some((f) => f.files.length);
 async function loadBoard() {
   try { board = await api("/api/board"); } catch (e) { $("#usage").textContent = "Can't reach idle-code: " + e.message; return; }
   $("#usage").textContent = "";
+  // idle-code restarted onto a new version: load it, unless I'm in the middle of writing something.
+  if (version && board.version !== version && !drafting()) {
+    location.reload();
+    return;
+  }
+  version ??= board.version;
   const reviews = board.projects.reduce((n, p) => n + p.review, 0);
   $("#review-btn").innerHTML = "Review" + (reviews ? ` <span class="badge">${reviews}</span>` : "");
   $("#review-btn").disabled = !reviews;      // nothing to check: greyed out

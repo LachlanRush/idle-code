@@ -4,7 +4,9 @@ from __future__ import annotations
 import datetime as dt
 import json
 import logging
+import os
 import shutil
+import subprocess
 import threading
 import time
 from pathlib import Path
@@ -14,6 +16,19 @@ from .config import DATA_DIR, REPO, Config, Project
 
 log = logging.getLogger("idle-code")
 PROMPTS = REPO / "prompts"
+# Self-hosting (scripts/deploy.sh, setup/self-host.sh): a deploy asks for a restart, done as soon as nothing is running;
+# 30 s after starting, this version is marked as one that starts; a version that won't start is rolled back to it.
+RESTART_FLAG = DATA_DIR / "restart"
+GOOD_FILE = DATA_DIR / "app-good"
+ROLLED_BACK = DATA_DIR / "rolled-back"
+
+
+def _version() -> str:
+    r = subprocess.run(["git", "rev-parse", "HEAD"], cwd=REPO, capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+VERSION = _version()
 
 
 def prompt_file(name: str) -> str:
@@ -60,6 +75,10 @@ class Engine:
         self.backoff: dict[int, float] = {}
         self.status = {"chat": "idle", "build": "idle", "gate": ""}
         self.lock = threading.Lock()          # one review session at a time, and not during a build's git work
+        self.feedback_wake = threading.Event()
+        self.busy: set[str] = set()           # loops in the middle of a step
+        self.stopping = False                 # restarting onto a new version: no new steps
+        self.state_lock = threading.Lock()
 
     # --- lifecycle --------------------------------------------------------------------------------------------------
 
@@ -69,25 +88,71 @@ class Engine:
             db.update_thread(t["id"], state="queued", resume=1)
             db.add_message(t["id"], "idle", "idle-code restarted during this run; it carries on next time.")
 
+    def report_rollback(self) -> None:
+        """A change of idle-code's own that stopped it starting was rolled back: its thread gets it back to fix."""
+        if not ROLLED_BACK.exists():
+            return
+        bad, good = (ROLLED_BACK.read_text().split() + ["", ""])[:2]
+        err = ROLLED_BACK.with_suffix(".log")
+        err_text = err.read_text()[-2500:] if err.exists() else ""
+        hit = next((c for c in reversed(db.commits()) if bad and bad.startswith(c["sha"])), None)
+        if hit:
+            db.add_message(hit["thread_id"], "idle", f"This change stopped idle-code from starting, so it went back "
+                           f"to {good[:7]}. Fix it; what it said when it failed:\n\n{err_text}")
+            db.update_thread(hit["thread_id"], state="queued", mode="build", now=1, resume=0, review_state=None)
+        else:
+            log.warning("rolled back from %s to %s (no thread for that commit)", bad[:7], good[:7])
+        ROLLED_BACK.unlink(missing_ok=True)
+        err.unlink(missing_ok=True)
+
     def start(self) -> None:
         self.recover()
-        threading.Thread(target=self._loop, args=(self.chat_step, self.chat_wake, 30), daemon=True,
-                         name="chat").start()
-        threading.Thread(target=self._loop, args=(self.build_step, self.build_wake, 60), daemon=True,
-                         name="build").start()
-        threading.Thread(target=self._loop, args=(self.feedback_step, threading.Event(), 120), daemon=True,
-                         name="feedback").start()
+        self.report_rollback()
+        for name, step, wake, idle_s in (("chat", self.chat_step, self.chat_wake, 30),
+                                         ("build", self.build_step, self.build_wake, 60),
+                                         ("feedback", self.feedback_step, self.feedback_wake, 120)):
+            threading.Thread(target=self._loop, args=(name, step, wake, idle_s), daemon=True, name=name).start()
+        threading.Thread(target=self._restart_watch, daemon=True, name="restart").start()
 
-    def _loop(self, step, wake: threading.Event, idle_s: int) -> None:
+    def _loop(self, name: str, step, wake: threading.Event, idle_s: int) -> None:
         while True:
+            with self.state_lock:
+                if not self.stopping:
+                    self.busy.add(name)
+            if name not in self.busy:         # restarting: this loop stops here
+                threading.Event().wait()
             try:
                 did = step()
             except Exception:
                 log.exception("step failed")
                 did = False
-            if not did:
+            finally:
+                self.busy.discard(name)
+            if not did and not self.stopping:
                 wake.wait(idle_s)
                 wake.clear()
+
+    def _restart_watch(self) -> None:
+        """Restart onto a newly deployed version once nothing is running (systemd starts it again)."""
+        started, marked = time.time(), False
+        while True:
+            time.sleep(3)
+            if not marked and VERSION and time.time() - started > 30:
+                GOOD_FILE.write_text(VERSION + "\n")
+                marked = True
+            if not RESTART_FLAG.exists():
+                continue
+            with self.state_lock:
+                self.stopping = True
+            for w in (self.chat_wake, self.build_wake, self.feedback_wake):
+                w.set()
+            self.status["build"] = "restarting onto a new version when the current run finishes"
+            while self.busy or self.lock.locked():
+                time.sleep(1)
+            RESTART_FLAG.unlink(missing_ok=True)
+            log.info("restarting onto the new version")
+            logging.shutdown()
+            os._exit(0)
 
     def project(self, slug: str) -> Project:
         return self.cfg.projects[slug]

@@ -35,6 +35,7 @@ Out (unless I ask):
 | Storage | One SQLite file: tickets, threads, review points, metrics. Needed because the web page and the build runner use the same data at once and it must survive restarts. Built fresh; nothing taken from Project_Automation |
 | Extra usage | Disabled: Claude reports `overageStatus: rejected` and `org_level_disabled`, so a run can't spend money |
 | Weekly usage reset | Saturday 14:00 (CET), as reported on 2026-12-11 |
+| Itself | idle-code is one of its own projects: builds land on `dev` in ~/Projects/idle-code and go live straight away (`scripts/deploy.sh`). The service runs from its own copy (~/.local/share/idle-code/app) and restarts onto a new commit once nothing is running; the page reloads itself. A version that won't start is rolled back to the last one that did, and its thread gets the error (`setup/rollback.sh`). `main` is kept but barely used, as in music-hunter. Setup: `setup/self-host.sh` |
 
 ## 3. Concepts
 

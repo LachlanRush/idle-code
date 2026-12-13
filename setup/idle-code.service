@@ -2,14 +2,20 @@
 Description=idle-code: tickets per project, worked by Claude in each project's container
 After=network-online.target docker.service tailscaled.service
 Wants=network-online.target
+# A deployed version that keeps failing to start: go back to the last one that started (setup/rollback.sh).
+StartLimitIntervalSec=120
+StartLimitBurst=3
+OnFailure=idle-code-rollback.service
 
 [Service]
-WorkingDirectory=%h/Projects/idle-code
-ExecStart=%h/Projects/idle-code/.venv/bin/idle-code serve
+# Runs from its own copy of the code, which scripts/deploy.sh moves to each new commit (setup/self-host.sh).
+WorkingDirectory=%h/.local/share/idle-code/app
+ExecStart=%h/.local/share/idle-code/app/.venv/bin/idle-code serve
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=PYTHONUNBUFFERED=1
-Restart=on-failure
-RestartSec=20
+# Always: it exits on purpose to restart onto a new version.
+Restart=always
+RestartSec=3
 
 [Install]
 WantedBy=default.target

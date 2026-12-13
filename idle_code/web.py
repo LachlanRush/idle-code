@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import budget, db
-from .engine import Engine, attachments_dir
+from .engine import VERSION, Engine, attachments_dir
 
 STATIC = Path(__file__).parent / "static"
 
@@ -75,7 +75,7 @@ def create_app(engine: Engine) -> FastAPI:
             answered.sort(key=lambda i: -i["updated_at"])
             cols.append({"slug": slug, "pending": pending, "answered": answered,
                          "review": sum(1 for t in review if t["project"] == slug)})
-        return {"projects": cols, "usage": budget.status(cfg), "status": engine.status}
+        return {"projects": cols, "usage": budget.status(cfg), "status": engine.status, "version": VERSION}
 
     @app.post("/api/projects/order")
     def set_order(body: Order):

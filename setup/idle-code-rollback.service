@@ -1,0 +1,7 @@
+[Unit]
+Description=idle-code: go back to the last version that started
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.config/idle-code/rollback.sh

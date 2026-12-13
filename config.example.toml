@@ -78,3 +78,20 @@ deploy = [
 ]
 check = "curl -sf http://100.68.159.86:8790/VERSION | grep -q {sha}"
 release = "{idle}/projects/tea-timer/release.sh"
+
+# idle-code itself (setup: setup/self-host.sh). Builds land on dev here; the running service has its own copy of the
+# code, which deploy.sh moves to each new commit, and the service restarts onto it as soon as nothing is running.
+[[projects]]
+slug = "idle-code"
+short = "ic"                         # bridge idl-ic
+path = "~/Projects/idle-code"
+network = "idle-idle-code"
+dev_branch = "dev"
+main_branch = "main"
+hide_dirs = [".venv"]
+notes = """
+- This is idle-code itself, the service running you. Your commit goes live as soon as idle-code is idle: it restarts onto it. If it then won't start, it goes back to the last version that did and gives this ticket back to you with the error.
+- There's no Docker, systemd, live config or live database in here. Test with `uv run pytest`. To see the page, run it on scratch data: `mkdir -p /tmp/ic && sed 's/^hosts = .*/hosts = ["127.0.0.1"]/' config.example.toml > /tmp/ic/config.toml && IDLE_CODE_HOME=/tmp/ic IDLE_CODE_DATA=/tmp/ic uv run idle-code serve`, then http://127.0.0.1:8780 (lodge test tickets with `idle-code ticket`; nothing runs them here).
+- Ask me before changing what a project's container can reach or see (docker run arguments, mounts, secrets, networks, setup/).
+"""
+deploy = [{ run = "{idle}/scripts/deploy.sh" }]

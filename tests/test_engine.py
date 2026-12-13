@@ -342,3 +342,22 @@ def test_runs_say_which_mode_when_the_session_was_the_other_one(setup):
 
 def assert_in(part, whole):
     assert part in whole
+
+
+def test_rolled_back_change_goes_back_to_its_thread(setup):
+    e, repo, origin, script = setup
+    tid = e.new_ticket("demo", "make it blue")
+    script.append({"kind": "triage", "data": {"title": "Blue", "size": "S", "follow_up_of": None}})
+    e.chat_step()
+    e.run_now(tid)
+    script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
+                   "data": {"reply": "Now blue", "finished": True, "review_point": None}})
+    e.build_step()
+    bad = sh(repo, "git", "rev-parse", "HEAD")
+    engine.ROLLED_BACK.write_text(f"{bad} {'a' * 40}\n")
+    engine.ROLLED_BACK.with_suffix(".log").write_text("ImportError: boom\n")
+    e.report_rollback()
+    t = db.thread(tid)
+    assert t["state"] == "queued" and t["now"] == 1
+    assert "ImportError: boom" in db.messages(tid)[-1]["text"]
+    assert not engine.ROLLED_BACK.exists()
