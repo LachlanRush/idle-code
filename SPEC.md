@@ -11,7 +11,7 @@ This file is the source of truth. Items marked **(open)** are not decided yet.
 In:
 - Tickets per project, lodged from the idle-code page or from a project's in-app feedback box.
 - Reports: a conversation that didn't go how I wanted, sent from its chat to idle-code itself as a ticket (§12).
-- Sorting of every new ticket: a title, and whether it follows up an earlier thread.
+- Sorting of every new ticket: a title, and which earlier threads (if any) it's about.
 - Runs: one ticket at a time, overnight by default or straight away when I send it as **now**. A run answers a question
   or makes a change; changes are committed to `dev` and deployed for me to use. Questions and builds are not told apart.
 - Review list: short points for the things I need to check myself; a review session moves approved work to `main`.
@@ -43,8 +43,9 @@ Out (unless I ask):
 - **Project**: a git repository plus its settings (§10). Shown as a tab; I order the tabs by priority.
 - **Ticket**: one message from me (text, attachments, and the page/track context if it came from a feedback box, or
   the conversation it's about if it's a report).
-- **Thread**: a ticket and its follow-ups. It has one Claude session, one or more commits on `dev`, and at most one open
-  review point. Follow-ups join the earlier thread instead of starting over (§5).
+- **Thread**: a ticket and the replies I send in its chat (and review comments on it). It has one Claude session, one
+  or more commits on `dev`, and at most one open review point. A new ticket is always a thread of its own; one about an
+  earlier thread gets that thread's conversation as context (§5).
 - **Review point**: one short line I can check by hand, e.g. "Audio no longer pops when skipping on the phone".
   Claude adds one only for things it can't check better than me: UI, how something feels, audio. Backend changes get none.
 
@@ -76,19 +77,23 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
 
 - Claude gets the ticket and a short list of recent threads for the project: title, what was changed, any open review
   point. It decides:
-  - **follow-up of thread #N**, or new;
+  - **related**: up to 2 of those threads this ticket is about, or none;
   - **ask** (a question, research, an opinion, a plan) or **build** (a change);
   - a title (at most 5 words) and the ask (one line);
   - size: S / M / L (for metrics only).
-- A follow-up is anything that belongs to a thread: the same request again (a duplicate, even of one still queued), an
-  addition, a change to its plan, "go ahead with that plan", or "still not right" about something done. It joins that
-  thread (its messages move there; the new ticket is kept as `merged`, pointing at it, and the page follows it there)
-  and resumes thread #N's Claude session, so it knows what was tried before. Asking again for something a done thread
-  already did is answered ("it's already there"), not built twice.
-- A ticket joins on what it asks for, not on what it mentions. A bug joins a feature's thread only when the bug is in
-  that feature. A report (§12) is always a thread of its own: sorting isn't shown other threads for it, and idle-code
-  ignores any follow-up it names.
-- An addition that arrives while its thread is building gets a run of its own straight after: a run only counts as
+- A new ticket is always a thread of its own. Sorting never moves it into another thread or changes another thread's
+  state, mode or review point. (It used to merge follow-ups into the earlier thread; a plain question once pulled a
+  queued build back to Plan that way. Old merged tickets are kept, pointing where they went.)
+- Related is context, kept in the backend only: nothing about it shows on the page. The new thread's first run (Plan
+  or build) gets each related thread's conversation (its details and every message, up to ~8k characters each, keeping
+  the start and the end), so it knows what was asked, answered and tried before; their commits are in `dev`'s history.
+- A thread is related on what the ticket asks for, not on what it mentions. A bug about something else isn't related
+  to the feature it turned up in. A report (§12) carries its chat already: sorting isn't shown other threads for it,
+  and it gets no related threads.
+- The same request again, for something a related thread already did or is queued to do, is sorted as ask: it's
+  answered ("it's already there", "already queued as #N"), not built twice.
+- To carry a thread on, I reply in its chat (or comment on its review point): that resumes its Claude session.
+- A reply that arrives while its thread is building gets a run of its own straight after: a run only counts as
   seen the messages that existed when it started.
 - A run that continues the other mode's session is told which mode it's in (a build after a Plan chat ends with the
   build block, so its review point isn't lost; a Plan answer after a build doesn't try to build).

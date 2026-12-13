@@ -338,6 +338,7 @@ function openReport() {
   sheet.dataset.id = t.id;
   $("#report-what").textContent = `${slug} · ${titleOf(t)}`;
   $("#report-to").textContent = board.reports;
+  $("textarea", sheet).value = "";       // a fresh box each time: text I didn't send isn't kept
   sheet.hidden = false;
   $("textarea", sheet).focus();
 }

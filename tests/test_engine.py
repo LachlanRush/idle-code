@@ -48,7 +48,7 @@ def setup(tmp_path, monkeypatch):
 def test_build_then_review_to_main(setup):
     e, repo, origin, script = setup
     tid = e.new_ticket("demo", "make it blue")
-    script.append({"kind": "triage", "data": {"title": "Blue", "size": "S", "follow_up_of": None}})
+    script.append({"kind": "triage", "data": {"title": "Blue", "size": "S", "related": []}})
     assert e.chat_step()
     assert db.thread(tid)["state"] == "queued"
 
@@ -91,13 +91,13 @@ def test_question_from_build_waits_then_answer_continues(setup):
     assert sh(repo, "git", "show", "--name-only", "--format=", "HEAD").split() == ["app.txt", "half.txt"]
 
 
-def test_follow_up_joins_thread_and_dependent_work_is_held(setup):
+def test_related_ticket_stays_its_own_and_dependent_work_is_held(setup):
     e, repo, origin, script = setup
     a = e.new_ticket("demo", "make it blue")
     script.append({"kind": "triage", "data": {"title": "Blue"}})
     e.chat_step(); e.run_now(a)
     script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
-                   "data": {"reply": "Blue", "review_point": "Looks blue"}})
+                   "data": {"reply": "Blue, from the palette file", "review_point": "Looks blue"}})
     e.build_step()
 
     # B builds on A's line and needs no review; A isn't approved, so B can't go to main alone.
@@ -110,17 +110,41 @@ def test_follow_up_joins_thread_and_dependent_work_is_held(setup):
     res = e.finish_review("demo")
     assert res["moved"] == [] and b in res["held"]
 
-    # A follow-up about A goes into A's thread and takes A off the review list until it's rebuilt.
+    # A ticket about A is a thread of its own; A is untouched, and the new one's first run is given A's conversation.
+    a_before = db.thread(a)
     c = e.new_ticket("demo", "the blue is too dark")
-    script.append({"kind": "triage", "data": {"title": "x", "follow_up_of": a}})
+    script.append({"kind": "triage", "data": {"title": "Lighter blue", "kind": "build", "related": [a, 999, c]}})
     e.chat_step()
-    assert (db.thread(c)["state"], db.thread(c)["merged_into"]) == ("merged", a)   # kept, pointing where it went
-    assert db.thread(a)["state"] == "queued" and db.thread(a)["review_state"] is None
-    script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = lightblue  # label\n"),
-                   "data": {"reply": "Lighter", "review_point": None}})
-    e.run_now(a); e.build_step()
-    t = db.thread(a)
-    assert t["review_state"] == "open" and t["review_point"].endswith("(another attempt)")
+    t = db.thread(c)
+    assert t["state"] == "queued" and t["merged_into"] is None and t["related"] == f"[{a}]"
+    assert [m["text"] for m in db.messages(c)] == ["the blue is too dark"]
+    assert {k: db.thread(a)[k] for k in ("state", "mode", "review_state", "updated_at")} == \
+        {k: a_before[k] for k in ("state", "mode", "review_state", "updated_at")}
+    seen = {}
+    script.append({"kind": "build", "check": lambda prompt: seen.setdefault("prompt", prompt),
+                   "edit": lambda r: (r / "app.txt").write_text("colour = lightblue  # label\n"),
+                   "data": {"reply": "Lighter", "review_point": "Lighter blue"}})
+    e.run_now(c); e.build_step()
+    assert "Earlier threads that may be related" in seen["prompt"]
+    assert f"#{a}: Blue" in seen["prompt"] and "Blue, from the palette file" in seen["prompt"]
+    assert db.thread(c)["review_state"] == "open" and db.thread(a)["review_state"] == "open"
+
+
+def test_question_next_to_a_queued_build_leaves_it_queued(setup):
+    """A question sorted as related to a queued build once pulled that build back to Plan. Now it's a chat of its own."""
+    e, repo, origin, script = setup
+    a = e.new_ticket("demo", "clear the report box each time")
+    script.append({"kind": "triage", "data": {"title": "Clear report box", "kind": "build"}})
+    e.chat_step()
+    assert db.thread(a)["state"] == "queued"
+    q = e.new_ticket("demo", "can you see the report menu?")
+    script.append({"kind": "triage", "data": {"title": "See report menu", "kind": "ask", "related": [a]}})
+    seen = {}
+    script.append({"kind": "ask", "check": lambda prompt: seen.setdefault("prompt", prompt), "data": {"reply": "Yes."}})
+    e.chat_step(); e.chat_step()
+    assert (db.thread(a)["state"], db.thread(a)["mode"]) == ("queued", "build")
+    assert db.thread(q)["state"] == "waiting" and db.messages(q)[-1]["text"] == "Yes."
+    assert "Clear report box" in seen["prompt"]
 
 
 def test_feedback_notes_become_tickets(setup, monkeypatch):
@@ -347,7 +371,7 @@ def assert_in(part, whole):
 def test_rolled_back_change_goes_back_to_its_thread(setup):
     e, repo, origin, script = setup
     tid = e.new_ticket("demo", "make it blue")
-    script.append({"kind": "triage", "data": {"title": "Blue", "size": "S", "follow_up_of": None}})
+    script.append({"kind": "triage", "data": {"title": "Blue", "size": "S", "related": []}})
     e.chat_step()
     e.run_now(tid)
     script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
@@ -439,11 +463,12 @@ def test_report_is_always_a_chat_of_its_own(setup):
     rid = e.report(feature, "the replies are far too long")
     seen = {}
     script.append({"kind": "triage", "check": lambda prompt: seen.setdefault("prompt", prompt),
-                   "data": {"follow_up_of": feature, "kind": "ask", "title": "Replies too long"}})
+                   "data": {"related": [feature], "kind": "ask", "title": "Replies too long"}})
     script.append({"kind": "ask", "data": {"reply": "Looking at it."}})
     e.chat_step()
     r = db.thread(rid)
     assert r["state"] != "merged" and r["title"] == "Replies too long" and r["project"] == "idle-code"
+    assert r["related"] is None                                              # a report carries its chat already
     assert [m["id"] for m in db.messages(feature)] == before                 # the reported chat is untouched
     assert f"#{feature}" not in seen["prompt"].split("Recent threads")[1]     # sorting isn't offered it
     e.chat_step()
@@ -492,3 +517,16 @@ def test_idle_code_runs_can_look_up_chats(monkeypatch, tmp_path):
     assert ic["tables"] == {"threads", "messages", "commits", "runs"} and ic["messages"] == ["replies are too long"]
     assert "/idle/chats.db" in ic["system"]
     assert mh["files"] == ["prompt.md", "system.md"] and "chats.db" not in mh["system"]
+
+
+def test_transcript_summary_one_line_and_related_capped(setup, monkeypatch):
+    e, repo, origin, script = setup
+    a = db.new_thread("demo", "waiting", "Long one")
+    db.update_thread(a, summary="First line.\n\nSecond line\n- a list")
+    db.add_message(a, "me", "start " + "x" * 5000 + " end")
+    assert "- summary: First line. Second line - a list\n" in engine.report_transcript(db.thread(a))
+    monkeypatch.setattr(engine, "RELATED_MAX", 1000)
+    b = db.new_thread("demo", "triage")
+    db.update_thread(b, related=f"[{a}, 12345]")                       # a thread that's gone is skipped
+    ctx = engine.related_context(db.thread(b))
+    assert "# demo #" in ctx and "(cut)" in ctx and ctx.rstrip().endswith("end") and len(ctx) < 1400

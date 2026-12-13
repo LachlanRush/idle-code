@@ -154,7 +154,8 @@ CHATS_NOTE = """
 You're working on idle-code itself, so you can look up any of its chats, in every project: /idle/chats.db is a
 read-only SQLite copy of its threads, messages, commits and runs, taken as this run started (query it with python3's
 sqlite3). Look only when you need to: a chat or report I mention, an earlier conversation, what a run was told. A
-merged thread's messages are in the thread its merged_into points at; a report's message has report_of in its context.
+thread's related column lists the earlier threads sorting linked it to; an old merged thread's messages are in the
+thread its merged_into points at; a report's message has report_of in its context.
 """
 
 

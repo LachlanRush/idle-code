@@ -203,6 +203,8 @@ class Engine:
         msgs = db.unseen_messages(t["id"]) if t["session_id"] else db.messages(t["id"])
         # The session may be a build's: say plainly that this is Plan, so it answers instead of trying to build.
         prompt = (f"Thread #{t['id']}: {t['title']}\n\n" if not t["session_id"] else PLAN_NOW) + fmt_messages(msgs)
+        if not t["session_id"]:
+            prompt += related_context(t)
         if p.notes:
             prompt += "\n\nAbout this project:\n" + p.notes
         model = self.cfg.models.get("ask", self.cfg.models["build"])
@@ -226,7 +228,8 @@ class Engine:
         db.update_thread(t["id"], **upd)
 
     def triage(self, t: dict) -> None:
-        """Title it, and join it to an earlier thread if it's a follow-up. Then it waits for tonight (or now)."""
+        """Title it, and note any earlier threads it's about (context for its first run). It's always a thread of its
+        own: sorting never moves it into another one or changes another thread. Then it's answered, or queued."""
         p = self.project(t["project"])
         self.status["chat"] = f"sorting #{t['id']}"
         if t["title"]:                            # not a new ticket: one under way, submitted for build
@@ -251,24 +254,18 @@ class Engine:
             return
         d = r.data
         mode = "ask" if d.get("kind") == "ask" else "build"
-        f = None if is_report else d.get("follow_up_of")
-        other = db.thread(f) if isinstance(f, int) and f != t["id"] else None
-        if other and other["project"] == p.slug:
-            db.move_messages(t["id"], f)
-            db.add_message(f, "idle", f"New message added here (sorted as a follow-up of #{f}).")
-            upd = {"now": 1} if t["now"] else {}
-            if (d.get("ask") or "").strip():
-                upd["ask"] = d["ask"].strip()[:200]
-            if other["state"] not in ("building", "discussing"):  # a running one picks it up when it finishes
-                upd |= {"state": "discussing" if mode == "ask" else "queued", "mode": mode}
-            if other["review_state"] == "open":                   # it isn't right yet: off the review list for now
-                upd["review_state"] = None
-            if upd:
-                db.update_thread(f, **upd)
-        else:
-            db.update_thread(t["id"], title=(d.get("title") or "")[:60] or "Untitled", size=d.get("size"),
-                             ask=(d.get("ask") or "").strip()[:200] or None, mode=mode,
-                             state="discussing" if mode == "ask" else "queued")
+        ids = [] if is_report else d.get("related") or []
+        if isinstance(d.get("follow_up_of"), int):            # the old key, should a run still give it
+            ids = [d["follow_up_of"], *ids]
+        related = []
+        for i in ids if isinstance(ids, list) else []:
+            o = db.thread(i) if isinstance(i, int) and i != t["id"] else None
+            if o and o["project"] == p.slug and i not in related:
+                related.append(i)
+        db.update_thread(t["id"], title=(d.get("title") or "")[:60] or "Untitled", size=d.get("size"),
+                         ask=(d.get("ask") or "").strip()[:200] or None, mode=mode,
+                         related=json.dumps(related[:RELATED_THREADS]) if related else None,
+                         state="discussing" if mode == "ask" else "queued")
         self.chat_wake.set()
         self.build_wake.set()
 
@@ -366,7 +363,7 @@ class Engine:
                 prompt = (BUILD_NOW + "New in this thread since your last reply:\n\n"
                           + fmt_messages(db.unseen_messages(t["id"])))
             else:
-                prompt = f"Thread #{t['id']}: {t['title']}\n\n" + fmt_messages(db.messages(t["id"]))
+                prompt = f"Thread #{t['id']}: {t['title']}\n\n" + fmt_messages(db.messages(t["id"])) + related_context(t)
         r = self._build_run(t, p, prompt)
 
         while True:
@@ -639,17 +636,17 @@ def thread_runs(t: dict) -> list[dict]:
             " ORDER BY id", (t["id"], t["id"]))]
 
 
-def report_transcript(t: dict) -> str:
-    """A reported conversation as one Markdown file: the thread, its runs, then every message."""
+def report_transcript(t: dict, runs: bool = True) -> str:
+    """A conversation as one Markdown file: the thread, its runs (for a report), then every message."""
     lines = [f"# {t['project']} #{t['id']}: {t['title'] or 'untitled'}", ""]
     for k in ("mode", "state", "ask", "summary", "review_point", "review_state", "size"):
         if t.get(k):
-            lines.append(f"- {k}: {t[k]}")
+            lines.append(f"- {k}: {' '.join(str(t[k]).split())}")     # one line each, so the list holds together
     lines.append(f"- created: {fmt_time(t['created_at'])}, last change: {fmt_time(t['updated_at'])}")
     shas = [c["sha"][:7] for c in db.commits("thread_id = ?", (t["id"],))]
     if shas:
         lines.append(f"- commits on {t['project']}: {', '.join(shas)}")
-    runs = thread_runs(t)
+    runs = thread_runs(t) if runs else []
     if runs:
         lines += ["", "## Runs", "", "| run | thread | kind | model | started | seconds | turns | cost | outcome | log |",
                   "|---|---|---|---|---|---|---|---|---|---|"]
@@ -668,6 +665,27 @@ def report_transcript(t: dict) -> str:
             body += "\n\nAttachments: " + ", ".join(m["attachments"])
         lines += [f"### {who}, {fmt_time(m['created_at'])}", body, ""]
     return "\n".join(lines)
+
+
+RELATED_THREADS = 2              # earlier threads sorting may link a new ticket to
+RELATED_MAX = 8000               # characters of each one's conversation given to the new ticket's first run
+
+
+def related_context(t: dict) -> str:
+    """The earlier threads sorting linked this ticket to, for its first run: what was asked, answered and changed."""
+    parts = []
+    for i in json.loads(t.get("related") or "[]"):
+        o = db.thread(i)
+        if not o:
+            continue
+        text = report_transcript(o, runs=False)
+        if len(text) > RELATED_MAX:               # the start (what it's about) and the end (where it got to)
+            text = text[:RELATED_MAX // 4] + "\n\n… (cut) …\n\n" + text[-RELATED_MAX * 3 // 4:]
+        parts.append(text)
+    if not parts:
+        return ""
+    return ("\n\n## Earlier threads that may be related\nContext only: don't redo them or carry them on here. Their "
+            "commits are in git's history.\n\n" + "\n\n---\n\n".join(parts))
 
 
 def report_logs(t: dict) -> list[tuple[str, bytes]]:
