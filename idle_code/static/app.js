@@ -6,6 +6,8 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<"
 const icon = (d, box = 20) => `<svg viewBox="0 0 ${box} ${box}"><path d="${d}"/></svg>`;
 const I = {
   send: icon("M10 16V4M5 9l5-5 5 5"),
+  plus: icon("M10 4.5v11M4.5 10h11"),
+  flag: icon("M5 17V3.5M5 4h9l-2 3.5 2 3.5H5"),
   clip: icon("M15.5 9.5l-5.8 5.8a3.5 3.5 0 01-5-5l6.4-6.4a2.3 2.3 0 013.3 3.3l-6.3 6.3a1.2 1.2 0 01-1.7-1.7l5.7-5.7"),
   x: icon("M5.5 5.5l9 9M14.5 5.5l-9 9"),
   bolt: icon("M11 2.5L4.5 11H10l-1 6.5L15.5 9H10z"),
@@ -20,6 +22,7 @@ const I = {
 let board = null;
 let toBottom = false;       // after I send something: show the end of the chat, where it went
 const drafts = {};          // message box text, by thread id or "new:<project>"
+const notices = {};         // a line above a chat's message box for a while, by thread id (e.g. "Reported")
 let seenOpen = new Set(), seenQueued = new Set();   // ids per column at the last render: one that changes column slides in
 
 async function api(path, opts = {}) {
@@ -164,7 +167,14 @@ function renderDock(p, t) {
         <div class="picked"></div>
         <textarea name="text" rows="1"></textarea>
         <div class="bar">
-          <label class="tool" title="Attach files">${I.clip}<input type="file" name="files" multiple></label>
+          <div class="plus-wrap">
+            <button type="button" class="tool plus" title="Add files${t && board.reports ? " or report this chat" : ""}" aria-haspopup="menu">${I.plus}</button>
+            <div class="menu" role="menu" hidden>
+              <button type="button" role="menuitem" data-pick-files>${I.clip}Add files</button>
+              ${t && board.reports ? `<button type="button" role="menuitem" data-report>${I.flag}Report this chat</button>` : ""}
+            </div>
+            <input type="file" name="files" multiple hidden>
+          </div>
           <span class="spacer"></span>
           ${t ? `<div class="seg"><button type="button" data-mode="ask">Plan</button><button type="button" data-mode="build">Build</button></div>` : ""}
           <button type="submit" class="send" title="Send">${I.send}</button>
@@ -210,7 +220,7 @@ function syncDock(t) {
   send.disabled = !text && (!t || sorting || (mode === "ask" && !waiting) || (mode === "build" && waiting));
   send.title = mode === "ask" && waiting ? "Back to Plan" : mode === "build" ? "Build (Ctrl: now)" : "Send";
   const status = $(".dock-status", dock);
-  status.innerHTML = !waiting ? "" : t.state === "building" ? `<span class="spark">✳</span>Working on it`
+  status.innerHTML = t && notices[t.id] ? notices[t.id] : !waiting ? "" : t.state === "building" ? `<span class="spark">✳</span>Working on it`
     : t.now ? `${I.bolt}Runs next`
     : `${I.moon}Builds tonight<button class="link" data-now="${t.id}">Run now</button>`;
 }
@@ -319,6 +329,34 @@ async function loadReview() {
     </div>`).join("") : `<div class="empty">Nothing to check</div>`;
 }
 
+// ---------- report: a chat that didn't go how I wanted, sent to idle-code as a ticket ----------
+function closeMenus() { document.querySelectorAll(".menu").forEach((m) => { m.hidden = true; }); }
+function openReport() {
+  const {slug, sel} = where(), t = findThread(board.projects.find((p) => p.slug === slug), sel);
+  if (!t) return;
+  const sheet = $("#report");
+  sheet.dataset.id = t.id;
+  $("#report-what").textContent = `${slug} · ${titleOf(t)}`;
+  $("#report-to").textContent = board.reports;
+  sheet.hidden = false;
+  $("textarea", sheet).focus();
+}
+function closeReport() { $("#report").hidden = true; }
+async function sendReport() {
+  const sheet = $("#report"), ta = $("textarea", sheet), btn = $("button[type=submit]", sheet), id = +sheet.dataset.id;
+  const text = ta.value.trim();
+  if (!text || btn.disabled) return ta.focus();
+  btn.disabled = true;
+  try {
+    const r = await post(`/api/threads/${id}/report`, {text});
+    ta.value = ""; closeReport();
+    notices[id] = `${I.check}Reported: <a href="#/${encodeURIComponent(r.project)}/${r.id}">${esc(r.project)} #${r.id}</a>`;
+    setTimeout(() => { delete notices[id]; render(); }, 10000);
+    await loadBoard();
+  } catch (err) { alert("Couldn't report: " + err.message); }
+  finally { btn.disabled = false; }
+}
+
 // ---------- events ----------
 document.addEventListener("keydown", (e) => {
   const ta = e.target;
@@ -338,6 +376,12 @@ document.addEventListener("input", (e) => {
 document.addEventListener("click", async (e) => {
   const el = (s) => e.target.closest(s);
   const {slug} = where();
+  // The + menu: Add files, Report this chat. Any other click closes it.
+  if (el(".plus")) { const m = $(".menu", el(".plus-wrap")), was = m.hidden; closeMenus(); m.hidden = !was; return; }
+  closeMenus();
+  if (el("[data-pick-files]")) return $("input[type=file]", el(".plus-wrap")).click();
+  if (el("[data-report]")) return openReport();
+  if (el("[data-report-cancel]") || e.target.id === "report") return closeReport();
   if (el("[data-tab]")) return go(el("[data-tab]").dataset.tab);
   if (el(".move")) {
     const slugs = board.projects.map((p) => p.slug), i = slugs.indexOf(slug), j = i + +el(".move").dataset.dir;
@@ -375,12 +419,15 @@ document.addEventListener("click", async (e) => {
   if (pt && el(".no")) { const f = $("form", pt); f.hidden = false; $("input", f).focus(); return; }
 });
 document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") { closeMenus(); closeReport(); }
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && e.target.closest?.("#report")) { e.preventDefault(); sendReport(); }
   if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[data-open]")) { e.preventDefault(); e.target.click(); }
 });
 
 document.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (e.target.closest("#dock")) return send(false);
+  if (e.target.closest("#report")) return sendReport();
   const pt = e.target.closest(".point");
   if (!pt) return;
   const text = $("input", e.target).value.trim();

@@ -56,7 +56,10 @@ def fmt_messages(msgs: list[dict]) -> str:
     for m in msgs:
         who = {"me": "Me", "claude": "You (earlier)", "idle": "idle-code"}[m["author"]]
         head = f"{who}, {fmt_time(m['created_at'])}"
-        if m["context"]:
+        if m["context"] and m["context"].get("report_of"):
+            head += (f" — a report on the conversation {m['context']['report_of']}, sent from its + menu (the "
+                     "conversation and its run logs are attached)")
+        elif m["context"]:
             head += " — sent from the app's feedback box: " + ", ".join(f"{k}={v}" for k, v in m["context"].items())
         body = m["text"] + (f"\n\n{m['details']}" if m.get("details") else "")
         if m["attachments"]:
@@ -515,6 +518,17 @@ class Engine:
         self.chat_wake.set()
         self.build_wake.set()
 
+    def report(self, thread_id: int, text: str) -> int:
+        """Report in a chat's + menu: a conversation that didn't go how I wanted becomes a ticket on idle-code itself
+        (cfg.reports), with the conversation and its runs' logs attached, so Claude there can see what went wrong."""
+        t = db.thread(thread_id)
+        if self.cfg.reports not in self.cfg.projects:
+            raise ValueError(f"No project {self.cfg.reports!r} to report to")
+        ref = f"{t['project']} #{t['id']}"
+        files = [(f"thread-{t['id']}.md", report_transcript(t).encode())] + report_logs(t)
+        return self.new_ticket(self.cfg.reports, f"Report on {ref} \"{t['title'] or 'untitled'}\": {text}",
+                               {"report_of": ref}, files)
+
     def close(self, thread_id: int) -> None:
         """Resolve (ask mode) or ✕: off the board, nothing to build."""
         db.update_thread(thread_id, state="done", now=0)
@@ -607,6 +621,68 @@ class Engine:
                     ok, out = gitops.sh(p, p.check.replace("{sha}", head))
                     redeploy += ("\ncheck ok" if ok else "\ncheck failed: " + out)
             return {"moved": moved, "held": held, "release": release_out, "redeploy": redeploy[-2000:]}
+
+
+REPORT_LOG_MAX = 2_000_000       # per run log attached to a report: its start (the prompt) and its end are kept
+REPORT_LOGS_MAX = 6_000_000      # all of a report's run logs together, newest first
+
+
+def thread_runs(t: dict) -> list[dict]:
+    """The runs for a thread, and for tickets that were sorted into it."""
+    with db.connect() as c:
+        return [dict(r) for r in c.execute(
+            "SELECT * FROM runs WHERE thread_id = ? OR thread_id IN (SELECT id FROM threads WHERE merged_into = ?)"
+            " ORDER BY id", (t["id"], t["id"]))]
+
+
+def report_transcript(t: dict) -> str:
+    """A reported conversation as one Markdown file: the thread, its runs, then every message."""
+    lines = [f"# {t['project']} #{t['id']}: {t['title'] or 'untitled'}", ""]
+    for k in ("mode", "state", "ask", "summary", "review_point", "review_state", "size"):
+        if t.get(k):
+            lines.append(f"- {k}: {t[k]}")
+    lines.append(f"- created: {fmt_time(t['created_at'])}, last change: {fmt_time(t['updated_at'])}")
+    shas = [c["sha"][:7] for c in db.commits("thread_id = ?", (t["id"],))]
+    if shas:
+        lines.append(f"- commits on {t['project']}: {', '.join(shas)}")
+    runs = thread_runs(t)
+    if runs:
+        lines += ["", "## Runs", "", "| run | thread | kind | model | started | seconds | turns | cost | outcome | log |",
+                  "|---|---|---|---|---|---|---|---|---|---|"]
+        for r in runs:
+            log_name = f"run-{r['id']}.jsonl" if r["log"] and Path(r["log"]).is_file() else ""
+            secs = round(r["seconds"]) if r["seconds"] else ""
+            cost = f"${r['cost']:.2f}" if r["cost"] else ""
+            lines.append(f"| {r['id']} | #{r['thread_id']} | {r['kind']} | {r['model'] or ''} | "
+                         f"{fmt_time(r['started_at'])} | {secs} | {r['turns'] or ''} | {cost} | "
+                         f"{r['outcome'] or 'running'} | {log_name} |")
+    lines += ["", "## Conversation", ""]
+    for m in db.messages(t["id"]):
+        who = {"me": "Me", "claude": "Claude", "idle": "idle-code"}.get(m["author"], m["author"])
+        body = m["text"] + (f"\n\n{m['details']}" if m.get("details") else "")
+        if m["attachments"]:
+            body += "\n\nAttachments: " + ", ".join(m["attachments"])
+        lines += [f"### {who}, {fmt_time(m['created_at'])}", body, ""]
+    return "\n".join(lines)
+
+
+def report_logs(t: dict) -> list[tuple[str, bytes]]:
+    """The thread's run logs (stream-json: each run's prompt and what Claude did), newest first, within a size budget.
+    A long one keeps its start and end."""
+    out, total = [], 0
+    for r in reversed(thread_runs(t)):
+        f = Path(r["log"]) if r["log"] else None
+        if not f or not f.is_file():
+            continue
+        data = f.read_bytes()
+        if len(data) > REPORT_LOG_MAX:
+            head, tail = REPORT_LOG_MAX // 4, REPORT_LOG_MAX * 3 // 4
+            data = data[:head] + b"\n... (cut: the middle of this log was too long to attach) ...\n" + data[-tail:]
+        if total + len(data) > REPORT_LOGS_MAX:
+            break
+        total += len(data)
+        out.append((f"run-{r['id']}.jsonl", data))
+    return out
 
 
 def env_value(p: Project, key: str) -> str | None:

@@ -50,6 +50,20 @@
     </div>
   </section>
 
+  <section id="report" class="sheet" hidden>
+    <div class="sheet-panel small">
+      <div class="sheet-head">
+        <div><div class="sheet-title">Report this chat</div><div id="report-what" class="meta"></div></div>
+        <button class="icon-btn" data-report-cancel title="Cancel"><svg viewBox="0 0 20 20"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button>
+      </div>
+      <form class="report-form">
+        <textarea rows="4" placeholder="What didn't go how you wanted?"></textarea>
+        <div class="report-bar"><span class="meta">Goes to <span id="report-to"></span> as a ticket, with this conversation and its run logs.</span>
+          <button type="submit" class="btn primary">Send</button></div>
+      </form>
+    </div>
+  </section>
+
   <script src="/static/app.js"></script>
 </body>
 </html>

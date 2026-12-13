@@ -75,7 +75,8 @@ def create_app(engine: Engine) -> FastAPI:
             answered.sort(key=lambda i: -i["updated_at"])
             cols.append({"slug": slug, "pending": pending, "answered": answered,
                          "review": sum(1 for t in review if t["project"] == slug)})
-        return {"projects": cols, "usage": budget.status(cfg), "status": engine.status, "version": VERSION}
+        return {"projects": cols, "usage": budget.status(cfg), "status": engine.status, "version": VERSION,
+                "reports": cfg.reports if cfg.reports in cfg.projects else None}
 
     @app.post("/api/projects/order")
     def set_order(body: Order):
@@ -133,6 +134,17 @@ def create_app(engine: Engine) -> FastAPI:
         except ValueError as e:
             raise HTTPException(409, str(e))
         return {"ok": True}
+
+    @app.post("/api/threads/{tid}/report")
+    def report(tid: int, body: Comment):
+        """Report in a chat's + menu: a ticket on idle-code itself about this conversation."""
+        check_thread(tid)
+        if not body.text.strip():
+            raise HTTPException(400, "Say what didn't go how you wanted")
+        try:
+            return {"id": engine.report(tid, body.text.strip()), "project": cfg.reports}
+        except ValueError as e:
+            raise HTTPException(409, str(e))
 
     @app.post("/api/threads/{tid}/close")
     def close(tid: int):

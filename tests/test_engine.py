@@ -361,3 +361,64 @@ def test_rolled_back_change_goes_back_to_its_thread(setup):
     assert t["state"] == "queued" and t["now"] == 1
     assert "ImportError: boom" in db.messages(tid)[-1]["text"]
     assert not engine.ROLLED_BACK.exists()
+
+
+def test_report_lodges_a_ticket_on_idle_code_with_the_conversation(setup):
+    e, repo, origin, script = setup
+    e.cfg.projects["idle-code"] = config.Project(slug="idle-code", short="ic", path=repo, network="none")
+    e.cfg.reports = "idle-code"
+    db.init(["demo", "idle-code"])
+    tid = e.new_ticket("demo", "why is it red?")
+    script.append({"kind": "triage", "data": {"title": "Why red", "kind": "ask"}})
+    script.append({"kind": "ask", "data": {"reply": "Because app.txt says so."}})
+    e.chat_step(); e.chat_step()
+    runs = engine.thread_runs(db.thread(tid))
+    assert [r["kind"] for r in runs] == ["triage", "ask"]
+    for r in runs:                                         # the fake runs write no logs: make them
+        Path(r["log"]).parent.mkdir(parents=True, exist_ok=True)
+        Path(r["log"]).write_text('{"type": "system", "prompt": "x"}\n' * (3 if r["kind"] == "ask" else 1))
+
+    rid = e.report(tid, "it should have looked at the git log first")
+    t = db.thread(rid)
+    assert t["project"] == "idle-code" and t["state"] == "triage"
+    m = db.messages(rid)[0]
+    assert m["text"].startswith(f'Report on demo #{tid} "Why red": it should have looked')
+    assert m["context"] == {"report_of": f"demo #{tid}"}
+    names = [a.split("/")[-1] for a in m["attachments"]]
+    assert names == [f"thread-{tid}.md", f"run-{runs[1]['id']}.jsonl", f"run-{runs[0]['id']}.jsonl"]   # newest log first
+    transcript = (engine.attachments_dir("idle-code") / m["attachments"][0]).read_text()
+    assert "why is it red?" in transcript and "Because app.txt says so." in transcript and "| ask |" in transcript
+    assert "a report on the conversation" in engine.fmt_messages([m])   # told apart from a feedback-box note
+
+
+def test_report_logs_stay_within_budget(setup, monkeypatch):
+    e, repo, origin, script = setup
+    monkeypatch.setattr(engine, "REPORT_LOG_MAX", 100)
+    monkeypatch.setattr(engine, "REPORT_LOGS_MAX", 400)   # a cut log is ~170 bytes with its marker
+    tid = e.new_ticket("demo", "hello")
+    for i in range(4):
+        run = db.start_run("demo", "ask", tid, "opus", None, None, "")
+        f = config.DATA_DIR / "logs" / f"budget-{run}.jsonl"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text(f"start{i}" + "x" * 500 + "end\n")
+        with db.connect() as c:
+            c.execute("UPDATE runs SET log = ? WHERE id = ?", (str(f), run))
+    logs = engine.report_logs(db.thread(tid))
+    assert len(logs) == 2                                  # the two newest; the rest don't fit
+    assert logs[0][1].startswith(b"start3") and logs[0][1].endswith(b"end\n") and b"(cut:" in logs[0][1]
+
+
+def test_report_api(setup):
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    e, repo, origin, script = setup
+    e.cfg.reports = "idle-code"
+    c = TestClient(web.create_app(e))
+    tid = e.new_ticket("demo", "hi")
+    assert c.get("/api/board").json()["reports"] is None                     # no idle-code project: no Report
+    assert c.post(f"/api/threads/{tid}/report", json={"text": "bad"}).status_code == 409
+    e.cfg.projects["idle-code"] = config.Project(slug="idle-code", short="ic", path=repo, network="none")
+    assert c.get("/api/board").json()["reports"] == "idle-code"
+    assert c.post(f"/api/threads/{tid}/report", json={"text": "  "}).status_code == 400
+    r = c.post(f"/api/threads/{tid}/report", json={"text": "bad"}).json()
+    assert r["project"] == "idle-code" and db.thread(r["id"])["project"] == "idle-code"

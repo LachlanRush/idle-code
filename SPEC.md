@@ -10,6 +10,7 @@ This file is the source of truth. Items marked **(open)** are not decided yet.
 
 In:
 - Tickets per project, lodged from the idle-code page or from a project's in-app feedback box.
+- Reports: a conversation that didn't go how I wanted, sent from its chat to idle-code itself as a ticket (§12).
 - Sorting of every new ticket: a title, and whether it follows up an earlier thread.
 - Runs: one ticket at a time, overnight by default or straight away when I send it as **now**. A run answers a question
   or makes a change; changes are committed to `dev` and deployed for me to use. Questions and builds are not told apart.
@@ -40,7 +41,8 @@ Out (unless I ask):
 ## 3. Concepts
 
 - **Project**: a git repository plus its settings (§10). Shown as a tab; I order the tabs by priority.
-- **Ticket**: one message from me (text, attachments, and the page/track context if it came from a feedback box).
+- **Ticket**: one message from me (text, attachments, and the page/track context if it came from a feedback box, or
+  the conversation it's about if it's a report).
 - **Thread**: a ticket and its follow-ups. It has one Claude session, one or more commits on `dev`, and at most one open
   review point. Follow-ups join the earlier thread instead of starting over (§5).
 - **Review point**: one short line I can check by hand, e.g. "Audio no longer pops when skipping on the phone".
@@ -256,7 +258,12 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
   build without asking me anything) moves to Queued. When unsure, sorting picks Plan.
 - **Chat** (middle): the selected ticket. My messages in bubbles, Claude's replies as plain text, shown in full (they're
   written as short as they can be, so nothing is tucked away). Under it the message box ("Reply…" in either mode), with
-  📎, the **Plan / Build** switch and ➤. Plan: answered straight away, read-only. Build: sent to be built, text
+  **+**, the **Plan / Build** switch and ➤. **+** opens a small menu, like Claude's: **Add files**, and **Report this
+  chat** (not on a new ticket). Report asks what didn't go how I wanted and lodges it as a ticket on idle-code itself
+  (`[server] reports`), sorted like any other. It carries the conversation (`thread-<id>.md`: the thread, its runs and
+  every message) and the runs' logs (`run-<id>.jsonl`, newest first, up to ~6 MB, a long one keeping its start and
+  end), so Claude there can see what each run was told and what it did. "Reported: idle-code #N" shows above the
+  message box for a while. Plan: answered straight away, read-only. Build: sent to be built, text
   optional. Every time something is submitted for build (Build here, a review comment, a new ticket) the sorting model
   checks once that there's enough to build it without asking me anything. It moves to Queued straight away, marked
   "Checking"; if there isn't enough, it bounces back to Open in Plan, with what it still needs from me. A queued ticket

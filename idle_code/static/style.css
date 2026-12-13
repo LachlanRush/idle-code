@@ -177,7 +177,17 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .tool { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; color: var(--dim); cursor: pointer;
   border: 1px solid var(--line-2); }
 .tool:hover { background: var(--hover); color: var(--text); }
-.tool input { display: none; }
+.tool svg { width: 18px; height: 18px; }
+/* The + menu, opening upwards from the message box: Add files, Report this chat */
+.plus-wrap { position: relative; }
+.menu { position: absolute; left: 0; bottom: calc(100% + 8px); z-index: 5; min-width: 190px; padding: 5px;
+  background: var(--surface); border: 1px solid var(--line-2); border-radius: 12px; box-shadow: var(--shadow);
+  animation: rise .12s ease-out; }
+.menu[hidden] { display: none; }
+.menu button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border-radius: 8px;
+  font-size: 14px; color: var(--text-2); text-align: left; white-space: nowrap; }
+.menu button:hover { background: var(--hover); color: var(--text); }
+.menu svg { color: var(--dim); }
 .seg { position: relative; display: inline-grid; grid-template-columns: 1fr 1fr; padding: 3px; border-radius: 10px;
   background: var(--raised); }
 .seg::before { content: ""; position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px); border-radius: 7px;
@@ -232,6 +242,15 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .point input:focus { border-color: var(--faint); }
 .empty { color: var(--dim); font-size: 14px; padding: 30px 0; text-align: center; }
 
+/* Report sheet: a small box, not a full list */
+.sheet-panel.small { width: min(520px, 100%); }
+.report-form { display: flex; flex-direction: column; gap: 12px; padding: 16px 20px 18px; }
+.report-form textarea { width: 100%; min-height: 110px; resize: vertical; font: 15px/1.5 var(--sans); color: var(--text);
+  background: var(--surface); border: 1px solid var(--line-2); border-radius: 12px; padding: 10px 12px; outline: 0; }
+.report-form textarea:focus { border-color: var(--faint); }
+.report-bar { display: flex; align-items: center; gap: 12px; }
+.report-bar .meta { flex: 1; }
+
 /* ---------- Narrower screens ---------- */
 @media (max-width: 1180px) { .layout { grid-template-columns: 250px minmax(0, 1fr) 250px; } }
 
@@ -262,4 +281,6 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   .center.welcome .dock { padding-bottom: max(10px, env(safe-area-inset-bottom)); margin-top: auto; }
   .sheet { padding: 0; }
   .sheet-panel { border-radius: 0; height: 100%; border: 0; }
+  .sheet:has(.small) { padding: 12px; place-items: start center; padding-top: max(12px, env(safe-area-inset-top)); }
+  .sheet-panel.small { border-radius: 18px; height: auto; border: 1px solid var(--line-2); }
 }

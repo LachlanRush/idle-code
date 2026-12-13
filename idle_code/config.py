@@ -46,6 +46,7 @@ class Config:
     effort: dict[str, str]                      # per run kind: low | medium | high | xhigh | max (--effort)
     container: dict
     projects: dict[str, Project]
+    reports: str = "idle-code"                  # the project that gets reports on conversations (Report in the + menu)
 
     @property
     def token_file(self) -> Path:
@@ -69,4 +70,5 @@ def load(path: Path | None = None) -> Config:
         daily_share=b["daily_share"], buffer=b["buffer"], five_hour_max=b["five_hour_max"],
         reading_max_age_s=b.get("reading_max_age_s", 300),
         models=raw["models"], effort=raw.get("effort", {}), container=raw["container"], projects=projects,
+        reports=raw["server"].get("reports", "idle-code"),
     )
