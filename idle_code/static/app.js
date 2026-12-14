@@ -95,17 +95,25 @@ const lastBy = (t, who) => [...t.messages].reverse().find((m) => m.author === wh
 function findThread(p, id) { return p && id != null ? [...p.answered, ...p.pending].find((t) => t.id === id) : null; }
 
 // ---------- the lists ----------
+// Being checked, answered or built: a glowing orange dot (the word is only its tooltip).
+const busyWord = (t) => t.state === "building" ? "Running" : t.state === "discussing" ? "Thinking" : t.state === "triage" ? "Checking" : "";
+// A tab's one dot: blue if anything's unread, else orange if anything's busy, else white if Open has something.
+function tabDot(q) {
+  const all = [...q.answered, ...q.pending];
+  const kind = all.some((t) => t.unread) ? "unread" : all.some(busyWord) ? "busy" : q.answered.length ? "open" : "";
+  return kind ? `<span class="dot ${kind}"></span>` : "";
+}
 // One look for both columns: the title, then one or two lines. Open: what Claude is asking. Queued: what I asked.
 function item(t, sel, arrived) {
   const open = isOpen(t);
   const sub = open ? plain(lastBy(t, "claude")?.text) || t.ask : t.ask || plain(lastBy(t, "me")?.text);
   const subLine = t.title || lastBy(t, "claude") ? sub : "";   // untitled, unanswered: the title is already my words
-  const status = t.state === "building" ? "Running" : t.state === "discussing" ? "Thinking" : t.state === "triage" ? "Checking" : "";
+  const busy = busyWord(t);
   const canNow = !open && !t.now && t.state === "queued";
   const canClose = t.state !== "building" && t.state !== "discussing";
   return `<div class="item ${t.id === sel ? "on" : ""} ${arrived ? "arrived" : ""}" data-open="${t.id}" role="button" tabindex="0">
       <div class="item-title"><span class="t">${esc(titleOf(t))}</span>
-        ${status ? `<span class="status"><span class="pulse"></span>${status}</span>` : ""}
+        ${busy ? `<span class="dot busy" title="${busy}"></span>` : t.unread ? `<span class="dot unread" title="Unread"></span>` : ""}
         ${canNow || canClose ? `<span class="acts">
           ${canNow ? `<button class="act" data-now="${t.id}" title="Run now">${I.bolt}</button>` : ""}
           ${canClose ? `<button class="act" data-close="${t.id}" title="Close">${I.x}</button>` : ""}</span>` : ""}</div>
@@ -280,7 +288,7 @@ function render() {
   localStorage.setItem("tab", slug);
   const i = slugs.indexOf(slug), p = board.projects[i];
   $("#projects").innerHTML = board.projects.map((q) => `<button class="proj ${q.slug === slug ? "on" : ""}" data-tab="${esc(q.slug)}">
-      ${esc(q.slug)}${q.answered.length ? `<span class="badge">${q.answered.length}</span>` : ""}</button>`).join("")
+      ${esc(q.slug)}${tabDot(q)}</button>`).join("")
     + (slugs.length > 1 ? `<button class="move" data-dir="-1" ${i ? "" : "disabled"} title="Higher priority">${I.left}</button>
       <button class="move" data-dir="1" ${i < slugs.length - 1 ? "" : "disabled"} title="Lower priority">${I.right}</button>` : "")
     + `<button class="move add-proj" data-add title="Add a project">${I.plus}</button>`;
@@ -299,6 +307,15 @@ function render() {
   seenQueued = new Set(p.pending.map((x) => x.id));
 
   renderThread(p, t);
+  markRead(t);
+}
+
+// The open chat is on screen: what's in it has been read.
+function markRead(t) {
+  if (!t?.unread || document.hidden) return;
+  t.unread = false;
+  post(`/api/threads/${t.id}/read`, {upto: Math.max(0, ...t.messages.map((m) => m.id))}).catch(() => {});
+  render();
 }
 
 // The selected ticket left the board: joined to another one (follow it there), or closed / finished (back to New).
@@ -758,6 +775,7 @@ document.addEventListener("change", (e) => {
 });
 
 addEventListener("hashchange", render);
+document.addEventListener("visibilitychange", render);   // a reply that came while the page was hidden is read on return
 loadBoard();
 // Every 10 s; every 2 s while something is being answered or sorted, so Plan mode feels like a chat.
 let lastPoll = 0;

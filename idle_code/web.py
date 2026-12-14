@@ -32,6 +32,10 @@ class Comment(BaseModel):
     text: str
 
 
+class Read(BaseModel):
+    upto: int
+
+
 class NewProject(BaseModel):
     """＋ next to the tabs. confirm=false: check it and say what it would change; true: do it."""
     text: str
@@ -82,6 +86,8 @@ def create_app(engine: Engine) -> FastAPI:
                 can_edit = editable(t, msgs)
                 item = {**{k: t[k] for k in ("id", "title", "ask", "mode", "state", "now", "resume", "created_at", "updated_at")},
                         "running": t["id"] in engine.running,      # Stop works on it
+                        # Claude (or idle-code) said something I haven't seen yet: a blue dot.
+                        "unread": any(m["author"] != "me" and m["id"] > t["read_upto"] for m in msgs),
                         "messages": [{**{k: m[k] for k in ("id", "author", "text", "details", "attachments", "created_at")},
                                       "editable": m["id"] in can_edit} for m in msgs]}
                 # A new ticket is read in Open (most become chats); one submitted for build is checked in Queued,
@@ -148,6 +154,13 @@ def create_app(engine: Engine) -> FastAPI:
         if not text.strip():
             raise HTTPException(400, "Empty message")
         engine.add_message(tid, text.strip(), None, await read_files(files), now)
+        return {"ok": True}
+
+    @app.post("/api/threads/{tid}/read")
+    def read(tid: int, body: Read):
+        """The chat was on screen up to this message: its blue dot goes."""
+        check_thread(tid)
+        db.mark_read(tid, body.upto)
         return {"ok": True}
 
     @app.post("/api/threads/{tid}/now")

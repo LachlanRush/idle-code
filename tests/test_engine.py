@@ -770,3 +770,33 @@ def test_stop_and_edit_api(setup):
 
 def editable(tid):
     return engine.editable(db.thread(tid), db.messages(tid))
+
+
+def test_unread_until_the_chat_is_seen(setup):
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    e, repo, origin, script = setup
+    c = TestClient(web.create_app(e))
+    item = lambda: next(t for p in c.get("/api/board").json()["projects"] for t in p["answered"] + p["pending"])
+    tid = e.new_ticket("demo", "why is it red?")
+    assert not item()["unread"]                            # only my words so far
+    db.add_message(tid, "claude", "Because app.txt says so.")
+    assert item()["unread"]
+    upto = item()["messages"][-1]["id"]
+    assert c.post(f"/api/threads/{tid}/read", json={"upto": upto}).json() == {"ok": True}
+    assert not item()["unread"]
+    c.post(f"/api/threads/{tid}/read", json={"upto": 0})   # an older page never takes it back
+    assert not item()["unread"]
+    db.add_message(tid, "me", "and blue?")
+    assert not item()["unread"]
+    db.add_message(tid, "idle", "Build stopped before finishing.")
+    assert item()["unread"]
+
+
+def test_existing_threads_start_read(setup):
+    tid = db.new_thread("demo")
+    db.add_message(tid, "claude", "old reply")
+    with db.connect() as c:
+        c.execute("ALTER TABLE threads DROP COLUMN read_upto")
+    db.init(["demo"])
+    assert db.thread(tid)["read_upto"] == db.messages(tid)[-1]["id"]

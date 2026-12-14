@@ -298,9 +298,10 @@ The idle-code page is reachable only over Tailscale.
 
 Three panes, like a chat app. The address says what's open (`#/project/id`), so the phone's back button works.
 
-- Top bar: a tab per project, in my priority order (‹ › moves the current one; the tab shows how many are open), ＋
+- Top bar: a tab per project, in my priority order (‹ › moves the current one), ＋
   (add a project), and Review (greyed out when there's nothing to check). No usage line, no keyboard hints, no header
-  over the chat.
+  over the chat. No numbers on tabs; each has one dot: blue if a ticket has something I haven't read, else glowing
+  orange if one is being checked, answered or built, else white if Open isn't empty.
 - **＋ Add a project**: one box, "Name or GitHub link". The form grows to fit what's typed:
   - a **name** is a new project (tidied: lower case, dashes for spaces). Where, Work on, and its GitHub repo:
     Private (default) or Public. It always gets a GitHub repo (`gh` on this PC), with main and the work branch pushed.
@@ -322,8 +323,10 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
     aren't listed, and with nothing to list it goes straight ahead. Nothing at all is made before that. If a step
     fails, what was done on this PC is undone (a GitHub repo already made is left, and said so).
 - **Open** (left): tickets waiting on me. Each shows its **title** (the main idea, at most 5 words, set by sorting) and
-  the first lines of what Claude is asking. **+ New** opens an empty chat: "What's next for <project>?", with no Plan / Build
-  switch: sorting decides. While it's sorted the new ticket sits in Open ("Checking…"). A question, an idea or
+  the first lines of what Claude is asking. No status words in either list, just a dot after the title: glowing orange
+  while it's being checked, answered or built, solid blue when Claude (or idle-code) has said something I haven't
+  seen. Seen means the chat was on screen; that's kept by idle-code, so reading on the phone clears it everywhere. **+ New** opens an empty chat: "What's next for <project>?", with no Plan / Build
+  switch: sorting decides. While it's sorted the new ticket sits in Open (orange, "Checking…" in the chat). A question, an idea or
   anything loose becomes a Plan chat, answered straight away; only a clear instruction I could leave overnight (enough to
   build without asking me anything) moves to Queued. When unsure, sorting picks Plan, except for a ticket sent with
   Ctrl+Enter (Build now): that's built unless it's a question or needs a choice that's really mine.
@@ -339,7 +342,7 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
   checks once that it can be built without a choice that's really mine: a trade-off of taste, priorities or money, or
   a privacy or safety boundary (what a container can see or reach, one project's data going to another, secrets,
   outside access). Anything that can be looked up, and routine choices Claude made a recommendation on, don't hold it
-  back: the build goes with the recommendation. It moves to Queued straight away, marked "Checking"; if such a choice
+  back: the build goes with the recommendation. It moves to Queued straight away, being checked; if such a choice
   is still open, it bounces back to Open in Plan, asking it. Plan chats work the same way: Claude looks things up and
   makes routine choices itself (saying what it chose), and asks only about those. A queued ticket
   isn't checked again. (A new ticket is checked in Open instead, since most become chats.) **Enter** sends (Build: tonight), **Ctrl+Enter** = now,

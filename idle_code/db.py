@@ -30,6 +30,7 @@ CREATE TABLE IF NOT EXISTS threads (
   stashed INTEGER NOT NULL DEFAULT 0,
   asked_by TEXT,                    -- unused (from before questions and builds were one kind of run)
   attempts INTEGER NOT NULL DEFAULT 0, -- failed deploys handed back to Claude, this night
+  read_upto INTEGER NOT NULL DEFAULT 0, -- the last message id I've seen on the page: anything later not by me is unread
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL
 );
@@ -111,6 +112,11 @@ def init(projects: list[str]) -> None:
             c.execute("ALTER TABLE threads ADD COLUMN merged_into INTEGER")
         if "related" not in cols:
             c.execute("ALTER TABLE threads ADD COLUMN related TEXT")
+        if "read_upto" not in cols:
+            # Everything there already counts as read, so the board doesn't light up all at once.
+            c.execute("ALTER TABLE threads ADD COLUMN read_upto INTEGER NOT NULL DEFAULT 0")
+            c.execute("UPDATE threads SET read_upto ="
+                      " (SELECT COALESCE(MAX(id), 0) FROM messages WHERE thread_id = threads.id)")
         have = {r["slug"] for r in c.execute("SELECT slug FROM projects")}
         top = c.execute("SELECT COALESCE(MAX(priority), -1) FROM projects").fetchone()[0]
         for slug in projects:
@@ -233,6 +239,12 @@ def mark_seen(thread_id: int, up_to: int | None = None) -> None:
     with connect() as c:
         c.execute("UPDATE messages SET seen_by_claude = 1 WHERE thread_id = ? AND id <= ?",
                   (thread_id, up_to if up_to is not None else 2**62))
+
+
+def mark_read(thread_id: int, upto: int) -> None:
+    """I've seen the thread on the page up to this message. updated_at is left alone: it orders Open."""
+    with connect() as c:
+        c.execute("UPDATE threads SET read_upto = MAX(read_upto, ?) WHERE id = ?", (upto, thread_id))
 
 
 def given_to_plan(ids: list[int], session: str | None) -> None:

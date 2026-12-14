@@ -5,7 +5,7 @@
   --sel: rgba(255, 255, 255, .13); --line: #303030; --line-2: #404040;
   --text: #efefef; --text-2: #d4d4d4; --dim: #9c9c9c; --faint: #6d6d6d;
   --accent: #efefef; --accent-2: #ffffff; --accent-soft: rgba(255, 255, 255, .08); --on-accent: #191919;
-  --brand: #d97757; --ok: #7fb685; --bubble: #252525; --thumb: #4a4a4a;
+  --brand: #d97757; --unread: #4a9eff; --ok: #7fb685; --bubble: #252525; --thumb: #4a4a4a;
   --radius: 14px; --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   --serif: "Source Serif 4", "Source Serif Pro", "Iowan Old Style", Charter, "Bitstream Charter", "Noto Serif", Georgia, serif;
   --shadow: 0 1px 2px rgba(0, 0, 0, .25), 0 8px 28px rgba(0, 0, 0, .22);
@@ -17,7 +17,7 @@
     --sel: rgba(0, 0, 0, .08); --line: #e6e6e6; --line-2: #d4d4d4;
     --text: #191919; --text-2: #3b3b3b; --dim: #6d6d6d; --faint: #9c9c9c;
     --accent: #191919; --accent-2: #000000; --accent-soft: rgba(0, 0, 0, .06); --on-accent: #ffffff;
-    --brand: #c96442; --bubble: #efefef; --ok: #4f8a56; --thumb: #ffffff;
+    --brand: #c96442; --unread: #2f7ae5; --bubble: #efefef; --ok: #4f8a56; --thumb: #ffffff;
     --shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 6px 24px rgba(0, 0, 0, .06);
     color-scheme: light;
   }
@@ -61,7 +61,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   font-size: 13.5px; font-weight: 500; white-space: nowrap; transition: background .15s, color .15s; }
 .proj:hover { background: var(--hover); color: var(--text); }
 .proj.on { background: var(--sel); color: var(--text); }
-.proj .badge { height: 16px; min-width: 16px; font-size: 10.5px; }
+.proj .dot { width: 7px; height: 7px; }
 .move { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: var(--faint); }
 .move:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .move svg { width: 14px; height: 14px; }
@@ -91,11 +91,15 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .item-title .t { flex: 1; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .item-sub { margin-top: 2px; font-size: 12.5px; color: var(--dim); line-height: 1.4; display: -webkit-box;
   -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
-.item .status { flex-shrink: 0; display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600;
-  color: var(--text-2); padding-left: 4px; }
-.pulse { width: 7px; height: 7px; border-radius: 50%; background: var(--brand); animation: pulse 1.4s ease-in-out infinite; }
+/* No words, just a dot: glowing orange while it's being checked, answered or built; solid blue when there's something
+   I haven't read; on a tab, white (the text colour) when it has something open. */
+.dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; }
+.dot.busy { background: var(--brand); box-shadow: 0 0 6px var(--brand); animation: pulse 1.4s ease-in-out infinite; }
+.dot.unread { background: var(--unread); }
+.dot.open { background: var(--text); }
+.item .dot { margin: 0 2px 0 4px; }
 @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.75); } }
-/* ⚡ and ✕ sit in the title row, after the status, so "Checking" or "Running" stays visible. */
+/* ⚡ and ✕ sit in the title row, after the dot. */
 .item .acts { display: none; gap: 2px; margin: -4px -5px -4px 0; flex-shrink: 0; }
 .item:hover .acts, .item.on .acts { display: flex; }
 .act { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: var(--dim); }
