@@ -48,7 +48,8 @@ def setup(tmp_path, monkeypatch):
 def test_build_then_review_to_main(setup):
     e, repo, origin, script = setup
     tid = e.new_ticket("demo", "make it blue")
-    script.append({"kind": "triage", "data": {"title": "Blue", "size": "S", "related": []}})
+    script.append({"kind": "triage", "data": {"title": "Blue", "size": "S", "related": []},
+                   "check": lambda prompt: assert_in("The new ticket:\n\n", prompt)})   # plain Enter: no Build now
     assert e.chat_step()
     assert db.thread(tid)["state"] == "queued"
 
@@ -168,7 +169,8 @@ def test_enter_waits_for_tonight_and_ctrl_enter_runs_now(setup, monkeypatch):
     e, repo, origin, script = setup
     monkeypatch.setattr(budget, "in_night", lambda *a: False)
     tid = e.new_ticket("demo", "what colour is it?", now=True)
-    script.append({"kind": "triage", "data": {"title": "Colour?"}})
+    script.append({"kind": "triage", "data": {"title": "Colour?"},           # sorting is told it's a Build now
+                   "check": lambda prompt: assert_in("I sent it with Build now", prompt)})
     e.chat_step()
     script.append({"kind": "build", "data": {"ask": "Say what colour it is", "reply": "It's red.",
                                              "finished": True, "review_point": None}})

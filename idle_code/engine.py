@@ -246,7 +246,8 @@ class Engine:
                  + (f" — asked: {r['ask']}" if r["ask"] else "") + (f" — {r['summary']}" if r["summary"] else "")
                  + (f" (review point: {r['review_point']})" if r["review_point"] else "") for r in recent[-20:]]
         none = "(none: it's a report, which always starts a thread of its own)" if is_report else "(none)"
-        prompt = ("The new ticket:\n\n" + fmt_messages(msgs) + "\n\nRecent threads in this project:\n"
+        sent = (" I sent it with Build now (Ctrl+Enter): I want it built." if t["now"] else "")
+        prompt = ("The new ticket:" + sent + "\n\n" + fmt_messages(msgs) + "\n\nRecent threads in this project:\n"
                   + ("\n".join(lines) or none))
         model = self.cfg.models["triage"]
         r = self._record("triage", t, p, model, lambda logfile: claude.run(
@@ -491,6 +492,8 @@ class Engine:
                    attachments: list[tuple[str, bytes]] | None = None, now: bool = False) -> int:
         """Sorting decides what it is: a Plan chat (answered straight away) or a clear instruction (queued to build)."""
         tid = db.new_thread(project)
+        if now:                                   # before its message, so sorting can't see it without: a build signal
+            db.update_thread(tid, now=1)
         self.add_message(tid, text, context, attachments, now)
         return tid
 

@@ -280,7 +280,8 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
   the first lines of what Claude is asking. **+ New** opens an empty chat: "What's next for <project>?", with no Plan / Build
   switch: sorting decides. While it's sorted the new ticket sits in Open ("Checking…"). A question, an idea or
   anything loose becomes a Plan chat, answered straight away; only a clear instruction I could leave overnight (enough to
-  build without asking me anything) moves to Queued. When unsure, sorting picks Plan.
+  build without asking me anything) moves to Queued. When unsure, sorting picks Plan, except for a ticket sent with
+  Ctrl+Enter (Build now): that's built unless it's a question or needs a choice that's really mine.
 - **Chat** (middle): the selected ticket. My messages in bubbles, Claude's replies as plain text, shown in full (they're
   written as short as they can be, so nothing is tucked away). Under it the message box ("Reply…" in either mode), with
   **+**, the **Plan / Build** switch and ➤. **+** opens a small menu, like Claude's: **Add files**, and **Report this
@@ -290,8 +291,12 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
   end), so Claude there can see what each run was told and what it did. "Reported: idle-code #N" shows above the
   message box for a while. Plan: answered straight away, read-only. Build: sent to be built, text
   optional. Every time something is submitted for build (Build here, a review comment, a new ticket) the sorting model
-  checks once that there's enough to build it without asking me anything. It moves to Queued straight away, marked
-  "Checking"; if there isn't enough, it bounces back to Open in Plan, with what it still needs from me. A queued ticket
+  checks once that it can be built without a choice that's really mine: a trade-off of taste, priorities or money, or
+  a privacy or safety boundary (what a container can see or reach, one project's data going to another, secrets,
+  outside access). Anything that can be looked up, and routine choices Claude made a recommendation on, don't hold it
+  back: the build goes with the recommendation. It moves to Queued straight away, marked "Checking"; if such a choice
+  is still open, it bounces back to Open in Plan, asking it. Plan chats work the same way: Claude looks things up and
+  makes routine choices itself (saying what it chose), and asks only about those. A queued ticket
   isn't checked again. (A new ticket is checked in Open instead, since most become chats.) **Enter** sends (Build: tonight), **Ctrl+Enter** = now,
   **Shift+Enter** = new line.
 - **Queued** (right): tickets waiting to build or running, in the same look as Open, with ⚡ (run now;
