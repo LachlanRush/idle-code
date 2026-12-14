@@ -64,7 +64,9 @@ Open, Build button → Queued
   - **Plan**: like a chat. Each message is answered straight away, any time of day, by Claude in plan mode with the
     project read-only. For questions, research and plan-only tickets.
   - **Build**: sending (➤ or Enter) sends it to be built tonight; Ctrl+Enter or Ctrl+➤ runs it now, and ⚡ on a
-    waiting card does the same. A message is optional: what was planned is enough.
+    waiting card does the same. A message is optional: what was planned is enough. Sent while a Plan answer is still
+    coming (Thinking), it drops that answer (killing its run, with a note) and goes to be built, given what the
+    answer was given too; the send button is Build then, not Stop.
 - **Open**: Claude has answered, or a build needs my decision. It stays until I send it to be built, or close it
   with ✕ (nothing to build).
 - A finished change closes itself: its review point (if any) is on the review list, which is where I check it worked.

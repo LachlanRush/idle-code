@@ -563,13 +563,18 @@ class Engine:
         upd: dict = {}
         if t["state"] != "triage" and not keep_ask:   # what I'm asking now, in my words until the next run sums it up
             upd["ask"] = ask_line(text)
-        if t["state"] in ("waiting", "done") and t["mode"] == "ask":
+        state = t["state"]
+        if state == "discussing" and t["mode"] == "build":   # Build while a Plan answer is coming: build instead
+            state = "dropped" if self._drop_plan_answer(thread_id, upd, now) else db.thread(thread_id)["state"]
+        if state == "dropped":
+            pass
+        elif state in ("waiting", "done") and t["mode"] == "ask":
             upd["state"] = "discussing"
-        elif t["state"] in ("waiting", "done"):          # submitted for build: checked once, now, that there's enough
+        elif state in ("waiting", "done"):          # submitted for build: checked once, now, that there's enough
             upd |= {"state": "triage" if t["title"] else "queued", "now": int(now)}
-        elif t["state"] == "discussing":
+        elif state == "discussing":
             pass                                      # answered after the current answer
-        elif t["state"] == "building":
+        elif state == "building":
             upd["now"] = int(now)                     # for the run that follows this one
         elif now:
             upd["now"] = 1
@@ -578,6 +583,27 @@ class Engine:
         self.backoff.pop(thread_id, None)
         self.chat_wake.set()
         self.build_wake.set()
+
+    def _drop_plan_answer(self, thread_id: int, upd: dict, now: bool) -> bool:
+        """Sent in Build while a Plan answer is coming: that answer is thrown away (killed if it's running) and the
+        ticket goes to be built, given everything the answer was given too. False if the answer finished first."""
+        with self.edit_lock:
+            t = db.thread(thread_id)
+            if t["state"] != "discussing":           # it finished just before: sent as if after it
+                return False
+            self.edits[thread_id] = self.edits.get(thread_id, 0) + 1   # discuss() discards its result
+            upd |= {"state": "triage" if t["title"] else "queued", "now": int(now)}
+            db.update_thread(thread_id, **upd)
+            upd.clear()
+        with self.run_lock:
+            name = self.running.get(thread_id)
+            if name:
+                self.stopped.add(thread_id)
+        if name:
+            self._kill(name)
+            db.add_message(thread_id, "idle", "Stopped the Plan answer to build instead. The build has your last "
+                                              "question too.")
+        return True
 
     def stop(self, thread_id: int) -> None:
         """Stop on the page: the run on this ticket is killed. Plan: as if it never answered. Build: its work so far

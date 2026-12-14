@@ -242,7 +242,8 @@ function syncDock(t) {
   $("textarea", form).placeholder = t ? "Reply…" : "Describe a ticket…";
   const send = $(".send", form);
   // While it's Thinking, Checking or Running, and I'm not typing: Stop. (Typing: sent for after the current run.)
-  const stop = !!t?.running && !text;
+  // Switched to Build while a Plan answer is coming: Build, which drops that answer and builds instead.
+  const stop = !!t?.running && !text && !(t.state === "discussing" && mode === "build");
   if (form.dataset.stop !== (stop ? "1" : "")) { form.dataset.stop = stop ? "1" : ""; send.innerHTML = stop ? I.stop : I.send; }
   send.classList.toggle("stop", stop);
   send.disabled = stop ? stopping.has(t.id)

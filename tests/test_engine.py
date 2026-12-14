@@ -800,3 +800,46 @@ def test_existing_threads_start_read(setup):
         c.execute("ALTER TABLE threads DROP COLUMN read_upto")
     db.init(["demo"])
     assert db.thread(tid)["read_upto"] == db.messages(tid)[-1]["id"]
+
+
+def test_build_while_a_plan_answer_is_coming_drops_it_and_builds(setup, monkeypatch):
+    """#40: a Plan question, then Build (switch + send) before it's answered: the answer is killed and thrown away,
+    and the ticket goes to be built with the question as well, instead of the build being answered as Plan."""
+    e, repo, origin, script = setup
+    killed = []
+    monkeypatch.setattr(e, "_kill", killed.append)
+    tid = plan_chat(e, script)
+    e.add_message(tid, "and no numbers")
+
+    def build_now(prompt):
+        e.set_mode(tid, "build")
+        e.build_it(tid, now=True)
+    script.append({"kind": "ask", "check": build_now, "killed": True, "session": "s2"})
+    e.chat_step()
+    t = db.thread(tid)
+    assert killed == ["idle-dm-ask-test"] and (t["state"], t["mode"], t["now"]) == ("triage", "build", 1)
+    assert t["session_id"] == "s1" and db.runs(1)[0]["outcome"] == "stopped"
+    assert [m["author"] for m in db.messages(tid)][-3:] == ["me", "me", "idle"]          # no Plan reply, no "Stopped."
+    assert [m["text"] for m in db.unseen_messages(tid)] == ["and no numbers", "Go ahead and build it, as we discussed."]
+
+    script.append({"kind": "triage", "data": {"kind": "build"}})
+    e.chat_step()
+    seen = {}
+    script.append({"kind": "build", "check": lambda prompt: seen.setdefault("prompt", prompt),
+                   "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
+                   "data": {"reply": "Blue, no numbers.", "review_point": None}})
+    assert e.build_step()
+    assert "and no numbers" in seen["prompt"] and "build it" in seen["prompt"]
+
+
+def test_build_sent_before_the_plan_answer_starts_needs_no_kill(setup, monkeypatch):
+    e, repo, origin, script = setup
+    killed = []
+    monkeypatch.setattr(e, "_kill", killed.append)
+    tid = plan_chat(e, script)
+    e.add_message(tid, "and no numbers")                     # discussing, not picked up yet
+    e.set_mode(tid, "build")
+    e.add_message(tid, "build it with that")
+    t = db.thread(tid)
+    assert not killed and (t["state"], t["mode"]) == ("triage", "build")
+    assert db.messages(tid)[-1]["text"] == "build it with that"                          # no note: nothing was cut
