@@ -366,9 +366,11 @@ def first_reading_since(t: float) -> dict | None:
         return dict(r) if r else None
 
 
-def project_order() -> list[str]:
+def project_order(first: str | None = None) -> list[str]:
+    """Highest priority first; `first` (idle-code itself) always comes before the rest, whatever order they're in."""
     with connect() as c:
-        return [r["slug"] for r in c.execute("SELECT slug FROM projects ORDER BY priority")]
+        slugs = [r["slug"] for r in c.execute("SELECT slug FROM projects ORDER BY priority")]
+    return sorted(slugs, key=lambda s: s != first)
 
 
 def set_project_order(slugs: list[str]) -> None:

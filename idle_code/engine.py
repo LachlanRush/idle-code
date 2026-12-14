@@ -357,7 +357,7 @@ class Engine:
 
     def next_build(self) -> dict | None:
         night = budget.in_night(self.cfg)
-        order = {s: i for i, s in enumerate(db.project_order())}
+        order = {s: i for i, s in enumerate(db.project_order(self.cfg.reports))}   # idle-code itself first
         cands = [t for t in db.threads("state = 'queued'")
                  if (night or t["now"]) and t["project"] in self.cfg.projects
                  and t["attempts"] < self.cfg.container["deploy_attempts"]]

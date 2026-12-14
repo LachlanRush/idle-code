@@ -81,7 +81,7 @@ def create_app(engine: Engine) -> FastAPI:
 
     @app.get("/api/board")
     def board():
-        order = [s for s in db.project_order() if s in cfg.projects]
+        order = [s for s in db.project_order(cfg.reports) if s in cfg.projects]
         open_threads = db.threads("state NOT IN ('done', 'merged')")
         review = engine.review_items()
         cols = []

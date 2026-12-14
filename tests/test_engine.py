@@ -957,3 +957,21 @@ def test_review_is_per_project(setup, monkeypatch):
             break
         time.sleep(0.02)
     assert done == ["demo"]
+
+
+def test_idle_code_itself_is_always_first(setup, monkeypatch):
+    """No tab of its own (the brand opens it): it heads the board and builds first, whatever order the tabs are in."""
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    e, repo, origin, script = setup
+    e.cfg.reports = "idle-code"
+    e.cfg.projects["idle-code"] = config.Project(slug="idle-code", short="ic", path=repo, network="none")
+    db.init(["demo", "idle-code"])                           # added after demo: lowest priority in the table
+    c = TestClient(web.create_app(e))
+    slugs = lambda: [p["slug"] for p in c.get("/api/board").json()["projects"]]
+    assert slugs() == ["idle-code", "demo"]
+    c.post("/api/projects/order", json={"slugs": ["demo", "idle-code"]})
+    assert slugs() == ["idle-code", "demo"]
+    demo_t, ic_t = db.new_thread("demo", state="queued", title="D"), db.new_thread("idle-code", state="queued", title="I")
+    monkeypatch.setattr(budget, "in_night", lambda cfg: True)
+    assert e.next_build()["id"] == ic_t and demo_t < ic_t           # older, but idle-code goes first

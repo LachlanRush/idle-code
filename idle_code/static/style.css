@@ -53,7 +53,11 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .topbar { display: flex; align-items: center; gap: 14px; padding: 9px 16px; padding-top: max(9px, env(safe-area-inset-top));
   background: var(--bg); border-bottom: 1px solid var(--line); min-height: 52px; }
 .brand { display: flex; align-items: center; gap: 8px; font-family: var(--serif); font-size: 18px; font-weight: 600;
-  letter-spacing: -.01em; white-space: nowrap; }
+  letter-spacing: -.01em; white-space: nowrap; color: var(--text); padding: 4px 8px; margin: 0 -8px; border-radius: 8px; }
+.brand:hover:not(:disabled), .brand.on { background: var(--sel); }
+.brand:disabled { cursor: default; opacity: 1; }
+.brand-dot:empty { display: none; }
+.brand-dot .dot { display: block; width: 7px; height: 7px; }
 .mark { color: var(--brand); font-size: 19px; line-height: 1; }
 .projects { display: flex; gap: 2px; align-items: center; overflow-x: auto; scrollbar-width: none; min-width: 0; }
 .projects::-webkit-scrollbar { display: none; }

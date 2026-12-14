@@ -40,7 +40,8 @@ Out (unless I ask):
 
 ## 3. Concepts
 
-- **Project**: a git repository plus its settings (§10). Shown as a tab; I order the tabs by priority. Added from the
+- **Project**: a git repository plus its settings (§10). Shown as a tab; I order the tabs by priority. idle-code itself (the `reports` project) has no tab: the
+  brand (✳ idle code) opens it, and it always comes first. Added from the
   page with ＋ (§12): a new one, or an existing GitHub repo.
 - **Ticket**: one message from me (text, attachments, and the page/track context if it came from a feedback box, or
   the conversation it's about if it's a report).
@@ -129,7 +130,7 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
 
 - One run at a time, for every project together.
 - **Picking the next one:** a build cut off by the 5-hour limit resumes first. Otherwise the first queued thread (in the order
-  shown in Queued, which I can drag) of the highest-priority project that has one goes next.
+  shown in Queued, which I can drag) of the highest-priority project that has one goes next (idle-code itself always first).
 - **When runs happen:** in the night window (22:00–08:00, adjustable), or straight away for a thread sent as **now**.
   Both are subject to the usage check (§9).
 - **Where:** directly in the project's repository, on `dev`. idle-code owns it: I don't open project repositories
@@ -217,7 +218,7 @@ tokens, Claude's cost estimate, duration, outcome.
 | Feedback box | idle-code reads the app's feedback list every 2 minutes (`/api/admin/feedback` on the Pi, with the worker token from the project's `.env`, read on this PC only); each new note becomes a ticket with its page and context. Notes from before idle-code (up to #152) are not imported. The app itself is unchanged |
 | Network allowlist | the Pi's address (logs), package registries, GitHub |
 | Secret paths (never readable) | `.env`, `secrets/`, `data/.env` |
-| Priority | order of tabs |
+| Priority | order of tabs (idle-code itself always first) |
 
 **Adding a project** (＋ next to the tabs, §12) writes these settings itself, appended to config.toml, and the tab
 appears without a restart. It never adds deploy, check, release or a feedback box: those I add by hand. What it sets:
@@ -304,7 +305,8 @@ The idle-code page is reachable only over Tailscale.
 
 Three panes, like a chat app. The address says what's open (`#/project/id`), so the phone's back button works.
 
-- Top bar: a tab per project, in my priority order (‹ › moves the current one), ＋
+- Top bar: the brand, which opens idle-code itself (with its dot, highlighted while open), a tab per other project, in my
+  priority order (‹ › moves the current one), ＋
   (add a project), and Review for the open tab's project (greyed out when it has nothing to check). No usage line, no keyboard hints, no header
   over the chat. No numbers on tabs; each has one dot: blue if a ticket has something I haven't read, else glowing
   orange if one is being checked, answered or built, else white if Open isn't empty.

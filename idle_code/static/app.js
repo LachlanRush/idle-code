@@ -285,17 +285,22 @@ function render() {
   if (!board) return;
   const slugs = board.projects.map((p) => p.slug);
   let {slug, sel, chat} = where();
+  // idle-code itself has no tab: the brand opens it, and it's always built first (the server puts it first).
+  const self = board.reports, tabs = slugs.filter((s) => s !== self);
   if (!slugs.includes(slug)) {
-    slug = slugs.includes(localStorage.getItem("tab")) ? localStorage.getItem("tab") : slugs[0];
+    slug = slugs.includes(localStorage.getItem("tab")) ? localStorage.getItem("tab") : tabs[0] ?? slugs[0];
     if (slug) history.replaceState(null, "", `#/${encodeURIComponent(slug)}`);
     sel = null; chat = false;
   }
   localStorage.setItem("tab", slug);
-  const i = slugs.indexOf(slug), p = board.projects[i];
-  $("#projects").innerHTML = board.projects.map((q) => `<button class="proj ${q.slug === slug ? "on" : ""}" data-tab="${esc(q.slug)}">
+  const p = board.projects.find((q) => q.slug === slug), i = tabs.indexOf(slug), mine = board.projects.find((q) => q.slug === self);
+  $("#brand").classList.toggle("on", !!self && slug === self);
+  $("#brand").disabled = !mine;
+  $("#brand .brand-dot").innerHTML = mine ? tabDot(mine) : "";
+  $("#projects").innerHTML = board.projects.filter((q) => q.slug !== self).map((q) => `<button class="proj ${q.slug === slug ? "on" : ""}" data-tab="${esc(q.slug)}">
       ${esc(q.slug)}${tabDot(q)}</button>`).join("")
-    + (slugs.length > 1 ? `<button class="move" data-dir="-1" ${i ? "" : "disabled"} title="Higher priority">${I.left}</button>
-      <button class="move" data-dir="1" ${i < slugs.length - 1 ? "" : "disabled"} title="Lower priority">${I.right}</button>` : "")
+    + (tabs.length > 1 && i >= 0 ? `<button class="move" data-dir="-1" ${i ? "" : "disabled"} title="Higher priority">${I.left}</button>
+      <button class="move" data-dir="1" ${i < tabs.length - 1 ? "" : "disabled"} title="Lower priority">${I.right}</button>` : "")
     + `<button class="move add-proj" data-add title="Add a project">${I.plus}</button>`;
   // Review is per project: the open tab's points only, greyed out when it has nothing to check.
   const reviews = p ? p.review : 0;
@@ -805,8 +810,9 @@ document.addEventListener("click", async (e) => {
     return unwarn();
   }
   if (el("[data-tab]")) return go(el("[data-tab]").dataset.tab);
+  if (el("#brand")) return board?.reports && go(board.reports);
   if (el(".move")) {
-    const slugs = board.projects.map((p) => p.slug), i = slugs.indexOf(slug), j = i + +el(".move").dataset.dir;
+    const slugs = board.projects.map((p) => p.slug).filter((s) => s !== board.reports), i = slugs.indexOf(slug), j = i + +el(".move").dataset.dir;
     [slugs[i], slugs[j]] = [slugs[j], slugs[i]];
     await post("/api/projects/order", {slugs});
     return loadBoard();
