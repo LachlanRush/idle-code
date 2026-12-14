@@ -107,9 +107,11 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .dot.busy { background: var(--brand); box-shadow: 0 0 6px var(--brand); animation: pulse 1.4s ease-in-out infinite; }
 .dot.unread { background: var(--unread); }
 .dot.open { background: var(--text); }
-.item .dot { margin: 0 2px 0 4px; }
+/* In a list item the dot sits on the right edge, halfway down, in a gutter of its own: ⚡ and ✕ go top right, beside it. */
+.item.has-dot { padding-right: 29px; }
+.item > .dot { position: absolute; right: 12px; top: calc(50% - 4px); }
 @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.75); } }
-/* ⚡ and ✕ sit in the title row, after the dot. */
+/* ⚡ and ✕ sit at the end of the title row: top right. */
 .item .acts { display: none; gap: 2px; margin: -4px -5px -4px 0; flex-shrink: 0; }
 .item:hover .acts, .item.on .acts { display: flex; }
 .act { display: grid; place-items: center; width: 26px; height: 26px; border-radius: 7px; color: var(--dim); }

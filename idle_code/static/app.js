@@ -119,9 +119,10 @@ function item(t, sel, arrived) {
   const canClose = t.state !== "building" && t.state !== "discussing";
   // Running, or cut off part-way: it stays at the top of Queued, so it isn't dragged.
   const fixed = t.state === "building" || (!open && t.resume);
-  return `<div class="item ${t.id === sel ? "on" : ""} ${arrived ? "arrived" : ""}" data-open="${t.id}" ${fixed ? "data-fixed" : ""} role="button" tabindex="0">
-      <div class="item-title"><span class="t">${esc(titleOf(t))}</span>
-        ${busy ? `<span class="dot busy" title="${busy}"></span>` : t.unread ? `<span class="dot unread" title="Unread"></span>` : ""}
+  // The dot has its own spot on the right, halfway down, so ⚡ and ✕ (top right) never move it.
+  const dot = busy ? `<span class="dot busy" title="${busy}"></span>` : t.unread ? `<span class="dot unread" title="Unread"></span>` : "";
+  return `<div class="item ${t.id === sel ? "on" : ""} ${arrived ? "arrived" : ""} ${dot ? "has-dot" : ""}" data-open="${t.id}" ${fixed ? "data-fixed" : ""} role="button" tabindex="0">
+      ${dot}<div class="item-title"><span class="t">${esc(titleOf(t))}</span>
         ${canNow || canClose ? `<span class="acts">
           ${canNow ? `<button class="act" data-now="${t.id}" title="Run now">${I.bolt}</button>` : ""}
           ${canClose ? `<button class="act" data-close="${t.id}" title="Close">${I.x}</button>` : ""}</span>` : ""}</div>
