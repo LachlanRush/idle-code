@@ -65,21 +65,6 @@ feedback = { url = "http://100.90.89.29:8765/api/admin/feedback", token = "WORKE
 # After a review session moved approved work to main (main checked out in a temporary worktree, which is the cwd).
 release = "{idle}/projects/music-hunter/release.sh"
 
-# A test project for trying idle-code out (setup: projects/tea-timer/). Its "GitHub" is a bare repo on this PC, and
-# "deployed" means copied to a folder served at http://<PC Tailscale address>:8790.
-[[projects]]
-slug = "tea-timer"
-short = "tt"                         # bridge idl-tt
-path = "~/Projects/tea-timer"
-network = "idle-tea-timer"
-dev_branch = "dev"
-main_branch = "main"
-deploy = [
-  { run = "rsync -a --delete --exclude .git --exclude .idle ./ ~/.local/share/idle-code/mock/tea-timer-live/ && git rev-parse --short HEAD > ~/.local/share/idle-code/mock/tea-timer-live/VERSION" },
-]
-check = "curl -sf http://100.68.159.86:8790/VERSION | grep -q {sha}"
-release = "{idle}/projects/tea-timer/release.sh"
-
 # idle-code itself (setup: setup/self-host.sh). Builds land on dev here; the running service has its own copy of the
 # code, which deploy.sh moves to each new commit, and the service restarts onto it as soon as nothing is running.
 [[projects]]

@@ -189,11 +189,11 @@ class Engine:
         if time.time() < self.chat_paused_until:
             return False
         for t in db.threads("state = 'triage'"):
-            if self.backoff.get(t["id"], 0) <= time.time():
+            if t["project"] in self.cfg.projects and self.backoff.get(t["id"], 0) <= time.time():
                 self.triage(t)
                 return True
         for t in db.threads("state = 'discussing'"):
-            if self.backoff.get(t["id"], 0) <= time.time():
+            if t["project"] in self.cfg.projects and self.backoff.get(t["id"], 0) <= time.time():
                 self.discuss(t)
                 return True
         self.status["chat"] = "idle"
@@ -585,7 +585,8 @@ class Engine:
     # --- review -----------------------------------------------------------------------------------------------------
 
     def review_items(self) -> list[dict]:
-        return db.threads("state IN ('waiting', 'done') AND review_state = 'open'")
+        return [t for t in db.threads("state IN ('waiting', 'done') AND review_state = 'open'")
+                if t["project"] in self.cfg.projects]       # a removed project's threads stay in the database, unseen
 
     def tick(self, thread_id: int) -> None:
         db.update_thread(thread_id, review_state="passed")

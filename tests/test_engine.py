@@ -595,3 +595,15 @@ def test_night_build_ends_with_the_night_and_is_not_a_failure(setup, monkeypatch
     assert seen["timeout"] == 1200                                       # not the 90-minute run limit
     assert t["state"] == "queued" and t["resume"] == 1 and t["attempts"] == 0
     assert "night ended" in db.messages(tid)[-1]["text"]
+
+
+def test_removed_project_is_left_alone(setup):
+    """A project taken out of the config keeps its threads in the database; they're neither run nor up for review."""
+    e, repo, origin, script = setup
+    db.init(["demo", "gone"])
+    waiting = db.new_thread("gone", "triage")
+    db.add_message(waiting, "me", "anything")
+    db.update_thread(db.new_thread("gone", "discussing", "Chat"), session_id="x")
+    db.update_thread(db.new_thread("gone", "done", "Old"), review_state="open", review_point="Check it")
+    assert not e.chat_step()                  # no Claude run (script is empty), no KeyError
+    assert e.review_items() == []
