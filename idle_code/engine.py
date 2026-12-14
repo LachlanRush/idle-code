@@ -93,8 +93,8 @@ class Engine:
         self.stopping = False                 # restarting onto a new version: no new steps
         self.state_lock = threading.Lock()
         self.project_lock = threading.Lock()  # one project added at a time
-        self.running: dict[int, str] = {}     # thread id → the container of its run, while it can be stopped
-        self.stopped: set[int] = set()        # runs I've stopped (Stop on the page)
+        self.running: dict[int, tuple[str, str]] = {}   # thread id → (container, kind) of its run, while stoppable
+        self.stopped: set[str] = set()        # containers of runs I've stopped (Stop, an edit), until they've ended
         self.run_lock = threading.Lock()      # for running and stopped
         self.edits: dict[int, int] = {}       # thread id → how many times a message in it was edited (this process)
         self.edit_lock = threading.Lock()     # an edit and the end of a Plan answer don't overlap
@@ -206,18 +206,24 @@ class Engine:
         # Sorting a new ticket, and finding a review point's page, can't be stopped.
         tid = t["id"] if t and kind != "locate" and (kind != "triage" or t["title"]) else None
 
+        mine = None
+
         def on_start(name: str) -> None:
+            nonlocal mine
             if tid is not None:
+                mine = name
                 with self.run_lock:
-                    self.running[tid] = name
+                    self.running[tid] = (name, kind)
         try:
             r: claude.Result = fn(logfile, on_start)
         finally:
             with self.run_lock:
-                self.running.pop(tid, None)
-                r_stopped = tid in self.stopped
-                self.stopped.discard(tid)
-        r.stopped = r_stopped and not r.ok
+                if mine and self.running.get(tid, ("",))[0] == mine:
+                    self.running.pop(tid)
+                r_stopped = mine in self.stopped
+                self.stopped.discard(mine)
+        # Stopped: what I was shown when I pressed Stop holds, even if it had just finished as the kill came.
+        r.stopped = r_stopped
         if r.reading:
             db.add_reading(r.reading)
         outcome = "ok" if r.ok else ("stopped" if r.stopped else "limit" if r.limit_hit else
@@ -316,10 +322,8 @@ class Engine:
         with self.edit_lock:
             if self.edits.get(t["id"], 0) != edits:   # I edited a message meanwhile: the edited version is answered
                 return
-            if r.stopped:                             # Stop: as if it never ran; what it was given goes with my next
-                db.add_message(t["id"], "idle", "Stopped.")
-                db.update_thread(t["id"], state="waiting")
-                return
+            if r.stopped:                             # Stop (already shown): as if it never ran; what it was given
+                return                                # goes with my next message
             if not r.ok:
                 self._chat_failed(t, r)
                 return
@@ -392,9 +396,7 @@ class Engine:
             self.cfg, p, kind="triage", prompt=prompt, system=prompt_file("triage.md"), model=model, readonly=True,
             attachments=attachments_dir(p.slug), timeout_s=900, log_path=logfile, persist=False,
             on_start=on_start))
-        if r.stopped:                                 # Stop while it's checked: back to Open, in Plan
-            db.add_message(t["id"], "idle", "Stopped.")
-            db.update_thread(t["id"], state="waiting", mode="ask", now=0)
+        if r.stopped:                                 # Stop while it's checked: already back in Open, in Plan
             return
         if not r.ok or not r.data:
             self._chat_failed(t, r)
@@ -483,11 +485,11 @@ class Engine:
         r = self._build_run(t, p, prompt)
 
         while True:
-            if r.stopped:                                     # Stop: the work so far is parked for when it carries on
+            if r.stopped:          # Stop (already back in Open): the work so far is parked for when it carries on
                 stashed = gitops.stash(p, t["id"])
-                db.add_message(t["id"], "idle", "Stopped. " + ("The work so far is put aside, and comes back when it "
-                                                               "builds again." if stashed else "Nothing was changed."))
-                db.update_thread(t["id"], state="waiting", stashed=int(stashed), resume=0, now=0)
+                if stashed:
+                    db.add_message(t["id"], "idle", "The work so far is put aside, and comes back when it builds again.")
+                db.update_thread(t["id"], stashed=int(stashed), resume=0)   # state: I may have sent something since
                 return
             if not r.ok:
                 if r.limit_hit:
@@ -713,28 +715,39 @@ class Engine:
             upd |= {"state": "triage" if t["title"] else "queued", "now": int(now)}
             db.update_thread(thread_id, **upd)
             upd.clear()
-        with self.run_lock:
-            name = self.running.get(thread_id)
-            if name:
-                self.stopped.add(thread_id)
-        if name:
-            self._kill(name)
+        if self._take_run(thread_id):
             db.add_message(thread_id, "idle", "Stopped the Plan answer to build instead. The build has your last "
                                               "question too.")
         return True
 
     def stop(self, thread_id: int) -> None:
         """Stop on the page: the run on this ticket is killed. Plan: as if it never answered. Build: its work so far
-        is put aside for when it carries on. Either way it's back in Open, waiting on me."""
+        is put aside for when it carries on. Either way it's back in Open, waiting on me, straight away: the run
+        winds up in the background (a build stashes its work when its container has gone)."""
+        with self.edit_lock:                      # not halfway through a Plan answer being written
+            with self.run_lock:
+                run = self.running.pop(thread_id, None)
+                if not run:
+                    raise ValueError("Nothing is running on this ticket that can be stopped")
+                self.stopped.add(run[0])
+            db.add_message(thread_id, "idle", "Stopped.")
+            db.update_thread(thread_id, state="waiting", now=0, **({"mode": "ask"} if run[1] == "triage" else {}))
+        self._kill(run[0])
+
+    def _take_run(self, thread_id: int) -> bool:
+        """An edit, or Build sent while a Plan answer is coming: the run on this ticket is killed, its result unused."""
         with self.run_lock:
-            name = self.running.get(thread_id)
-            if not name:
-                raise ValueError("Nothing is running on this ticket that can be stopped")
-            self.stopped.add(thread_id)
-        self._kill(name)
+            run = self.running.pop(thread_id, None)
+            if run:
+                self.stopped.add(run[0])
+        if run:
+            self._kill(run[0])
+        return bool(run)
 
     def _kill(self, name: str) -> None:
-        subprocess.run(["docker", "kill", name], capture_output=True)
+        """In the background: docker takes a moment, and nothing waits for it."""
+        threading.Thread(target=subprocess.run, args=(["docker", "kill", name],), kwargs={"capture_output": True},
+                         daemon=True, name=f"kill-{name}").start()
 
     def edit_message(self, thread_id: int, mid: int, text: str) -> None:
         """Edit one of my messages in Plan, like Claude's chat: what came after it is deleted, Claude's session goes
@@ -761,12 +774,7 @@ class Engine:
                 c.execute("UPDATE messages SET text = ?, seen_by_claude = 0, given_session = NULL WHERE id = ?",
                           (text, mid))
             db.update_thread(thread_id, **upd)
-        with self.run_lock:
-            name = self.running.get(thread_id)
-            if name:
-                self.stopped.add(thread_id)
-        if name:
-            self._kill(name)
+        self._take_run(thread_id)
         self.backoff.pop(thread_id, None)
         self.chat_wake.set()
 

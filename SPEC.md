@@ -121,7 +121,9 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
 - **Stop** (the send button, while it's Thinking, Checking or Running and the box is empty) kills the run's container.
   Plan: as if it never answered; what it was given goes with my next message. Checking: back to Open, in Plan. Build:
   its work so far is stashed for the thread, and the next build unstashes it and is told it was stopped. Not while
-  deploying.
+  deploying. Stop and Save show on the page at once: the thread changes when I press them (the page draws it
+  straight away, and the server records it before the container is killed in the background); the run only tidies up
+  once its container has gone.
 - **Edit** (under my message, on hover or a tap): only in Plan, and only my messages since the thread's last build
   (so nothing built can be edited away). Everything after it is deleted, and the session goes back to the one from
   before it was given that message (each message records it); the edited version is then answered. No forks to flip

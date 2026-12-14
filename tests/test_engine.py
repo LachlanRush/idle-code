@@ -683,6 +683,27 @@ def test_stop_a_plan_answer_as_if_it_never_ran(setup, monkeypatch):
     assert db.thread(tid)["session_id"] == "s3"
 
 
+def test_stop_shows_straight_away_while_the_run_winds_up(setup, monkeypatch):
+    """The page shows Stop's outcome at once: the thread changes when I press it, not when the container has gone."""
+    e, repo, origin, script = setup
+    killed = []
+    monkeypatch.setattr(e, "_kill", killed.append)
+    tid = plan_chat(e, script)
+    e.add_message(tid, "or green?")
+    seen = {}
+
+    def press_stop(prompt):
+        e.stop(tid)
+        t = db.thread(tid)
+        seen.update(state=t["state"], last=db.messages(tid)[-1]["text"], running=tid in e.running)
+
+    script.append({"kind": "ask", "check": press_stop, "data": {"reply": "Green."}, "session": "s2"})  # finished anyway
+    e.chat_step()
+    assert seen == {"state": "waiting", "last": "Stopped.", "running": False}
+    t = db.thread(tid)
+    assert t["state"] == "waiting" and t["session_id"] == "s1" and db.messages(tid)[-1]["text"] == "Stopped."
+
+
 def test_stop_needs_something_running(setup):
     e, repo, origin, script = setup
     tid = plan_chat(e, script)
@@ -767,7 +788,9 @@ def test_stop_a_build_puts_its_work_aside_and_it_carries_on_from_it(setup, monke
     e.build_step()
     t = db.thread(tid)
     assert t["state"] == "waiting" and t["stashed"] == 1 and t["attempts"] == 0 and t["now"] == 0
-    assert not (repo / "half.txt").exists() and db.messages(tid)[-1]["text"].startswith("Stopped. The work so far")
+    assert not (repo / "half.txt").exists()
+    assert [m["text"] for m in db.messages(tid)][-2:] == ["Stopped.", "The work so far is put aside, and comes back "
+                                                                      "when it builds again."]
 
     e.add_message(tid, "use navy", now=True)
     script.append({"kind": "triage", "data": {"kind": "build"}})
@@ -795,7 +818,7 @@ def test_stop_and_edit_api(setup):
     assert c.post(f"/api/threads/{tid}/messages/{mid}/edit", json={"text": " "}).status_code == 400
     assert c.post(f"/api/threads/{tid}/messages/{mid}/edit", json={"text": "navy?"}).status_code == 200
     assert db.messages(tid)[0]["text"] == "navy?" and db.thread(tid)["state"] == "discussing"
-    e.running[tid] = "idle-dm-ask-x"
+    e.running[tid] = ("idle-dm-ask-x", "ask")
     assert c.get("/api/board").json()["projects"][0]["answered"][0]["running"] is True
 
 

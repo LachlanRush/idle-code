@@ -32,7 +32,7 @@ let toBottom = false;       // after I send something: show the end of the chat,
 const drafts = {};          // message box text, by thread id or "new:<project>"
 const notices = {};         // a line above a chat's message box for a while, by thread id (e.g. "Reported")
 let editing = null;         // {id, text}: one of my messages being edited, in place
-const stopping = new Set(); // tickets I've pressed Stop on, until their run has ended
+let loads = 0, staleUpTo = 0; // board loads started; ones up to staleUpTo began before something I did: ignored
 let seenOpen = new Set(), seenQueued = new Set();   // ids per column at the last render: one that changes column slides in
 
 async function api(path, opts = {}) {
@@ -254,9 +254,9 @@ function syncDock(t) {
   const stop = !!t?.running && !text && !(t.state === "discussing" && mode === "build");
   if (form.dataset.stop !== (stop ? "1" : "")) { form.dataset.stop = stop ? "1" : ""; send.innerHTML = stop ? I.stop : I.send; }
   send.classList.toggle("stop", stop);
-  send.disabled = stop ? stopping.has(t.id)
+  send.disabled = stop ? false
     : !text && (!t || sorting || (mode === "ask" && !waiting) || (mode === "build" && waiting));
-  send.title = stop ? (stopping.has(t.id) ? "Stopping…" : "Stop")
+  send.title = stop ? "Stop"
     : mode === "ask" && waiting ? "Back to Plan" : mode === "build" ? "Build" : "Send";
   const status = $(".dock-status", dock);
   status.innerHTML = t && notices[t.id] ? notices[t.id] : !waiting ? "" : t.state === "building" ? `<span class="spark">✳</span>Working on it`
@@ -269,7 +269,11 @@ let version = null;
 const drafting = () => [...document.querySelectorAll("textarea, input[type=text]")].some((t) => t.value.trim())
   || [...document.querySelectorAll("input[type=file]")].some((f) => f.files.length);
 async function loadBoard() {
-  try { board = await api("/api/board"); } catch (e) { $("#usage").textContent = "Can't reach idle-code: " + e.message; return; }
+  const n = ++loads;
+  let b;
+  try { b = await api("/api/board"); } catch (e) { $("#usage").textContent = "Can't reach idle-code: " + e.message; return; }
+  if (n <= staleUpTo) return;                // asked for before Stop or an edit, which are already on screen
+  board = b;
   $("#usage").textContent = "";
   // idle-code restarted onto a new version: load it, unless I'm in the middle of writing something.
   if (version && board.version !== version && !drafting()) {
@@ -277,8 +281,6 @@ async function loadBoard() {
     return;
   }
   version ??= board.version;
-  const live = new Set(board.projects.flatMap((p) => [...p.answered, ...p.pending]).filter((t) => t.running).map((t) => t.id));
-  stopping.forEach((id) => { if (!live.has(id)) stopping.delete(id); });
   render();
 }
 
@@ -480,10 +482,29 @@ async function send(now) {
   finally { toBottom = false; delete form.dataset.busy; ta.disabled = false; syncDock(findThread(board?.projects.find((p) => p.slug === slug), sel)); }
 }
 
+// Stop and an edit show straight away, as the server will have them, without waiting for it: the ticket is changed
+// here and drawn, and a board load that was already on its way (from before) is ignored when it arrives.
+function locally(id, change) {
+  const p = board?.projects.find((q) => findThread(q, id)), t = p && findThread(p, id);
+  if (!t) return;
+  change(t);
+  p.answered = p.answered.filter((x) => x !== t);
+  p.pending = p.pending.filter((x) => x !== t);
+  (isOpen(t) ? p.answered : p.pending).unshift(t);     // back in Open, at the top
+  staleUpTo = loads;
+  render();
+}
+const note = (t, text) => t.messages.push({id: (t.messages.at(-1)?.id ?? 0) + 0.5, author: "idle", text, attachments: []});
+
 async function stopRun(id) {
-  stopping.add(id);
-  syncDock(findThread(board.projects.find((p) => p.slug === where().slug), id));
-  try { await post(`/api/threads/${id}/stop`); } catch (err) { stopping.delete(id); alert("Couldn't stop: " + errText(err)); }
+  locally(id, (t) => {
+    t.running = false;
+    if (t.state === "triage") t.mode = "ask";        // stopped while it was checked: back in Plan
+    t.state = "waiting"; t.now = 0;
+    note(t, "Stopped.");
+  });
+  try { await post(`/api/threads/${id}/stop`); } catch (err) { alert("Couldn't stop: " + errText(err)); }
+  staleUpTo = loads;
   await loadBoard();
 }
 
@@ -501,12 +522,17 @@ async function saveEdit() {
   if (!form || !text || form.dataset.busy) return;
   if (text === editedThread()?.messages.find((m) => m.id === editing.id)?.text) return cancelEdit();   // unchanged
   form.dataset.busy = "1";
-  try {
-    await post(`/api/threads/${where().sel}/messages/${editing.id}/edit`, {text});
-    editing = null; toBottom = true;
-    await loadBoard();
-  } catch (err) { alert("Couldn't edit: " + errText(err)); }
-  finally { toBottom = false; delete form.dataset.busy; }
+  const id = editing.id, sel = where().sel;
+  editing = null; toBottom = true;
+  locally(sel, (t) => {                               // what came after it goes, and it's answered again
+    const i = t.messages.findIndex((m) => m.id === id);
+    t.messages = [...t.messages.slice(0, i), {...t.messages[i], text}];
+    t.state = "discussing"; t.running = false; t.ask = text.split("\n")[0];
+  });
+  toBottom = false;
+  try { await post(`/api/threads/${sel}/messages/${id}/edit`, {text}); } catch (err) { alert("Couldn't edit: " + errText(err)); }
+  staleUpTo = loads;
+  await loadBoard();
 }
 
 // ---------- review ----------
@@ -918,7 +944,7 @@ loadBoard();
 // Every 10 s; every 2 s while something is being answered or sorted, so Plan mode feels like a chat.
 let lastPoll = 0;
 setInterval(() => {
-  const busy = stopping.size || board?.projects.some((p) => [...p.answered, ...p.pending].some((t) => t.state === "discussing" || t.state === "triage"));
+  const busy = board?.projects.some((p) => [...p.answered, ...p.pending].some((t) => t.state === "discussing" || t.state === "triage"));
   if (document.hidden || Date.now() - lastPoll < (busy ? 2000 : 10000)) return;
   lastPoll = Date.now();
   loadBoard();
