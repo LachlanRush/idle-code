@@ -335,8 +335,8 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
 - **Chat** (middle): the selected ticket. My messages in bubbles, Claude's replies as plain text, shown in full (they're
   written as short as they can be, so nothing is tucked away). Under it the message box ("Reply…" in either mode), with
   **+**, the **Plan / Build** switch and ➤. **+** opens a small menu, like Claude's: **Add files**, and **Report this
-  chat** (not on a new ticket). Report asks what didn't go how I wanted and lodges it as a ticket on idle-code itself
-  (`[server] reports`), sorted like any other. It carries the conversation (`thread-<id>.md`: the thread, its runs and
+  chat** (not on a new ticket). Report asks what didn't go how I wanted (Enter sends, Shift+Enter = new line) and
+  lodges it as a ticket on idle-code itself (`[server] reports`), sorted like any other. It carries the conversation (`thread-<id>.md`: the thread, its runs and
   every message) and the runs' logs (`run-<id>.jsonl`, newest first, up to ~6 MB, a long one keeping its start and
   end), so Claude there can see what each run was told and what it did. "Reported: idle-code #N" shows above the
   message box for a while. Plan: answered straight away, read-only. Build: sent to be built, text

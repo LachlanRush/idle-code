@@ -751,7 +751,8 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { closeMenus(); closeReport(); closeAdd(); if (editing) cancelEdit(); }
   // The edit box: Enter saves, Shift+Enter is a new line.
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target.closest?.(".edit-box")) { e.preventDefault(); saveEdit(); }
-  if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && e.target.closest?.("#report")) { e.preventDefault(); sendReport(); }
+  // The report box too: Enter sends, Shift+Enter is a new line.
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target.closest?.("#report textarea")) { e.preventDefault(); sendReport(); }
   if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[data-open]")) { e.preventDefault(); e.target.click(); }
 });
 
