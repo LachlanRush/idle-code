@@ -282,7 +282,16 @@ async function loadBoard() {
   render();
 }
 
+// Every redraw makes new dots, and a new element starts its animation from the beginning: that's the pulse jumping.
+// Pinning every pulse to the page's clock means a redrawn dot carries on exactly where the old one was.
 function render() {
+  try { draw(); } finally { syncPulses(); }
+}
+function syncPulses() {
+  document.getAnimations?.().forEach((a) => { if (a.animationName === "pulse" && a.startTime !== 0) a.startTime = 0; });
+}
+
+function draw() {
   if (drag) { drag.missed = true; return; }    // not under my finger (it may become a drag): drawn when I let go
   if (!board) return;
   const slugs = board.projects.map((p) => p.slug);
