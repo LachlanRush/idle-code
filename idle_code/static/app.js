@@ -1,6 +1,7 @@
 // idle code: three panes. Open tickets (Claude is waiting on me) on the left, the selected chat in the middle,
 // Queued tickets (being checked, waiting to build, or running) on the right. A new ticket sits in Open while it's checked. The address says what's open: #/project[/id|/new].
-// Sending: Enter sends (Build: for tonight; Run now on it after), Ctrl+Enter switches Plan/Build, Shift+Enter = new line.
+// Sending: Enter sends (Build: for tonight; Run now on it after), Shift+Enter = new line.
+// Ctrl on its own (pressed and let go, no other key or click) switches Plan/Build.
 // On a phone (touch screen) Enter is a new line: sending is the button.
 const $ = (s, el = document) => el.querySelector(s);
 const touchScreen = matchMedia("(pointer: coarse)");
@@ -760,11 +761,22 @@ document.addEventListener("keydown", (e) => {
   const ta = e.target;
   if (ta.tagName !== "TEXTAREA" || !ta.closest("#dock") || !enterSends(e)) return;
   e.preventDefault();
-  if (!(e.ctrlKey || e.metaKey)) return send(false);
-  // Ctrl+Enter: the Plan/Build switch, where there is one and the other side can be picked.
-  const seg = $(".seg", ta.closest("form")), other = seg && !seg.hidden && $("[data-mode]:not(.on)", seg);
-  if (other && !other.disabled) other.click();
+  send(false);
 });
+// A Ctrl tap in the message box: the Plan/Build switch, where there is one and the other side can be picked.
+// Ctrl with anything else (Ctrl+C, Ctrl+click, Ctrl+scroll…) doesn't count.
+let ctrlTap = false;
+document.addEventListener("keydown", (e) => {
+  ctrlTap = e.key === "Control" && !e.repeat && !e.shiftKey && !e.altKey && !e.metaKey && !!e.target.closest?.("#dock textarea");
+}, true);
+document.addEventListener("keyup", (e) => {
+  if (e.key !== "Control" || !ctrlTap) return;
+  ctrlTap = false;
+  const ta = e.target.closest?.("#dock textarea"), seg = ta && $(".seg", ta.closest("form"));
+  const other = seg && !seg.hidden && $("[data-mode]:not(.on)", seg);
+  if (other && !other.disabled) { other.click(); ta.focus(); }
+}, true);
+["mousedown", "wheel", "blur"].forEach((ev) => addEventListener(ev, () => { ctrlTap = false; }, true));
 document.addEventListener("input", (e) => {
   const ta = e.target;
   if (ta.tagName !== "TEXTAREA" || !ta.closest("#dock")) return;
