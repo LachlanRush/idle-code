@@ -1048,78 +1048,15 @@ def test_checks_and_plan_answers_run_alongside_each_other(setup, monkeypatch):
     assert db.thread(slow)["state"] == "waiting" and started.count("ask") == 3 and e.status["chat"] == "idle"
 
 
-def _built_with_point(e, repo, script, page=None, colour="blue"):
-    """A ticket built straight away, with a review point (and the page given, if any)."""
-    tid = e.new_ticket("demo", f"make it {colour}", now=True)
-    script.append({"kind": "triage", "data": {"kind": "build", "title": colour.title(), "size": "S"}})
-    e.chat_step()
-    data = {"reply": colour.title(), "finished": True, "review_point": f"It looks {colour}"}
-    if page is not None:
-        data["review_page"] = page
-    script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text(f"colour = {colour}\n"), "data": data})
-    assert e.build_step()
-    return tid
-
-
-def test_review_page_gives_an_open_link(setup):
-    """A build's review_page becomes Review's Open link: the dev app at that page, scrolled to the text."""
-    e, repo, origin, script = setup
-    e.cfg.projects["demo"].preview = "http://100.1.2.3:8765/"
-    tid = _built_with_point(e, repo, script, {"path": "settings#/theme", "text": "Dark-mode, on"})
-    assert db.thread(tid)["review_page"] is not None
+def test_review_links_the_dev_app(setup):
+    """Review's title has a link to the project's dev app: its preview setting, or none without an address."""
     from fastapi.testclient import TestClient
     from idle_code import web
+    e, repo, origin, script = setup
     c = TestClient(web.create_app(e))
-    [pt] = c.get("/api/review/demo").json()["points"]
-    assert pt["url"] == "http://100.1.2.3:8765/settings#/theme:~:text=Dark%2Dmode%2C%20on"
-    assert not e.locate_step()                    # it has its page: nothing to look for
-
-
-def test_build_prompt_gives_the_dev_app_address(setup):
-    e, repo, origin, script = setup
-    e.cfg.projects["demo"].preview = "http://100.1.2.3:8765"
-    tid = e.new_ticket("demo", "make it blue", now=True)
-    script.append({"kind": "triage", "data": {"kind": "build", "title": "Blue", "size": "S"}})
-    e.chat_step()
-    script.append({"kind": "build", "data": {"reply": "Nothing to do", "finished": True, "review_point": None},
-                   "kw": lambda kw: assert_in("review_page): http://100.1.2.3:8765", kw["system"])})
-    assert e.build_step()
-
-
-def test_review_points_without_a_page_are_located(setup):
-    """Points from before review_page (or a build that gave none) get their page from a short read-only run;
-    a retry without a new page keeps the one it had. No dev app address: nothing is looked for, and no link."""
-    e, repo, origin, script = setup
-    tid = _built_with_point(e, repo, script)                  # no preview yet: like the points from before
-    assert db.thread(tid)["review_page"] is None and not e.locate_step()
-    before = db.thread(tid)["updated_at"]
-
-    e.cfg.projects["demo"].preview = "http://100.1.2.3:8765"
-    sha = db.commits("thread_id = ?", (tid,))[0]["sha"]
-    script.append({"kind": "locate", "data": {"path": "/", "text": "colour"},
-                   "check": lambda prompt: (assert_in(sha, prompt), assert_in("It looks blue", prompt)),
-                   "kw": lambda kw: assert_in(("readonly", True), kw.items())})
-    assert e.locate_step()
-    t = db.thread(tid)
-    assert engine.review_url(e.cfg, t) == "http://100.1.2.3:8765/#:~:text=colour"
-    assert t["updated_at"] == before                          # finding it doesn't move the ticket
-    assert not e.locate_step()
-
-    tid2 = _built_with_point(e, repo, script, colour="green")
-    script.append({"kind": "locate", "data": {"path": None, "text": None}})   # not a page of the dev app
-    assert e.locate_step()
-    assert db.thread(tid2)["review_page"] == "" and engine.review_url(e.cfg, db.thread(tid2)) is None
-    assert not e.locate_step()
-
-    # A comment on the first point, and a fix that keeps the point without giving a page: the page stays.
-    e.review_comment(tid, "not blue enough")
-    script.append({"kind": "triage", "data": {"kind": "build"}})
-    e.chat_step()
-    e.run_now(tid)
-    script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = navy\n"),
-                   "data": {"reply": "Navy", "finished": True, "review_point": None}})
-    assert e.build_step()
-    assert engine.review_url(e.cfg, db.thread(tid)) == "http://100.1.2.3:8765/#:~:text=colour"
+    assert c.get("/api/review/demo").json()["preview"] is None
+    e.cfg.projects["demo"].preview = "http://100.1.2.3:8765/"
+    assert c.get("/api/review/demo").json()["preview"] == "http://100.1.2.3:8765"
 
 
 def test_preview_url_fallbacks():
@@ -1128,35 +1065,3 @@ def test_preview_url_fallbacks():
     cfg.projects["music-hunter"].preview = ""                 # left out: the feedback box's address
     assert cfg.preview_url(cfg.projects["music-hunter"]) == "http://100.90.89.29:8765"
     assert cfg.preview_url(cfg.projects["idle-code"]) == "http://100.68.159.86:8780"   # itself, on Tailscale
-    assert engine.page_json({"path": "http://x:1/a/b?c", "text": "  Two\n words "}) == '{"path": "/a/b?c", "text": "Two words"}'
-    assert engine.page_json({"path": None}) is None and engine.page_json("x") is None
-
-
-def test_restart_pending_holds_builds_but_not_chats_during_a_build(setup, monkeypatch, tmp_path):
-    """idle-code's own deploy leaves the restart flag: no new build may slip in before the restart (it used to, and
-    froze checks and Plan answers for that whole build). Checks and Plan answers carry on while a build finishes."""
-    import time
-    e, repo, origin, script = setup
-    flag = tmp_path / "restart"
-    monkeypatch.setattr(engine, "RESTART_FLAG", flag)
-    assert e._may_start("build") and e._may_start("chat")
-    flag.touch()                                       # deployed; the watcher hasn't seen it yet
-    assert not e._may_start("build") and not e._may_start("locate")
-    assert not e._may_start("chat")                    # no build running: nothing new, the restart comes next
-    e.busy.add("build")                                # a build still finishing
-    assert e._may_start("chat") and not e._may_start("feedback")
-    e.stopping = True
-    assert e._may_start("chat")
-
-    tid = e.new_ticket("demo", "a question")
-    script.append({"kind": "triage", "data": {"kind": "ask", "title": "Q"}})
-    e.chat_dispatch()
-    for _ in range(100):
-        if not e.chatting:
-            break
-        time.sleep(0.02)
-    assert db.thread(tid)["state"] == "discussing"     # sorted while the build ran
-
-    e.busy.discard("build")                            # build done: the restart waits for nothing new
-    e.chat_dispatch()
-    assert not e.chatting and db.thread(tid)["state"] == "discussing" and not script

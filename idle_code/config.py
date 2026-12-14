@@ -29,7 +29,7 @@ class Project:
     release: str = ""
     feedback: dict = field(default_factory=dict)   # the app's feedback box: {url, token = key in the project's .env}
     push: bool = True                              # push dev (and main in a review session) to origin
-    preview: str = ""                              # the dev app's address, reachable from my phone (Review's Open link)
+    preview: str = ""                              # the dev app's address, reachable from my phone (Review's link)
 
     @property
     def env_file(self) -> Path:
@@ -58,8 +58,8 @@ class Config:
         return HOME_DIR / "claude-token"
 
     def preview_url(self, p: Project) -> str:
-        """Where the project's dev app is, for Review's Open link: its preview setting; else idle-code's own page on
-        this PC's Tailscale address (for idle-code itself), or the origin of its feedback box (the app on the Pi)."""
+        """Where the project's dev app is, for the link in Review's title: its preview setting; else idle-code's own
+        page on this PC's Tailscale address (for idle-code itself), or the origin of its feedback box (the Pi's app)."""
         if p.preview:
             return p.preview.rstrip("/")
         if p.slug == self.reports:

@@ -10,7 +10,6 @@ import subprocess
 import threading
 import time
 from pathlib import Path
-from urllib.parse import quote
 
 from . import budget, claude, db, gitops, projects_admin
 from .config import DATA_DIR, REPO, Config, Project
@@ -41,7 +40,7 @@ def attachments_dir(project: str) -> Path:
 
 
 BUILD_NOW = ("This is a build run now (not Plan): make the change, verify it, and end with the build JSON block from "
-             "your instructions, with all six keys: ask, reply, finished, then, review_point, review_page.\n\n")
+             "your instructions, with all five keys: ask, reply, finished, then, review_point.\n\n")
 PLAN_NOW = ("This is a Plan run now (not a build): answer or plan, read-only, and end with the Plan JSON block from "
             "your instructions (ask, reply). Don't apologise for not building: I switch to Build when I'm ready.\n\n")
 STOPPED_NOTE = ("I stopped your last build part-way. The work it had done is back in /work: carry on from it, taking "
@@ -100,8 +99,6 @@ class Engine:
         self.edit_lock = threading.Lock()     # an edit and the end of a Plan answer don't overlap
         self.chatting: dict[int, str] = {}    # thread id → what's being done for it: sorting, a check, a Plan answer
         self.chat_lock = threading.Lock()     # for chatting
-        self.locate_wake = threading.Event()
-        self.locate_tried: set[int] = set()   # review points whose page couldn't be found (this process)
 
     # --- lifecycle --------------------------------------------------------------------------------------------------
 
@@ -151,8 +148,7 @@ class Engine:
         self.report_rollback()
         for name, step, wake, idle_s in (("chat", self.chat_dispatch, self.chat_wake, 30),
                                          ("build", self.build_step, self.build_wake, 60),
-                                         ("feedback", self.feedback_step, self.feedback_wake, 120),
-                                         ("locate", self.locate_step, self.locate_wake, 300)):
+                                         ("feedback", self.feedback_step, self.feedback_wake, 120)):
             threading.Thread(target=self._loop, args=(name, step, wake, idle_s), daemon=True, name=name).start()
         threading.Thread(target=self._restart_watch, daemon=True, name="restart").start()
 
@@ -198,7 +194,7 @@ class Engine:
                 continue
             with self.state_lock:
                 self.stopping = True
-            for w in (self.chat_wake, self.build_wake, self.feedback_wake, self.locate_wake):
+            for w in (self.chat_wake, self.build_wake, self.feedback_wake):
                 w.set()
             self.status["build"] = "restarting onto a new version when the current run finishes"
             while self.busy or self.chatting or self.lock.locked():
@@ -215,8 +211,7 @@ class Engine:
         before = db.last_reading()
         run_id = db.start_run(p.slug, kind, t["id"] if t else None, model, before, (t or {}).get("size"), "")
         logfile = DATA_DIR / "logs" / f"run-{run_id}.jsonl"
-        # Sorting a new ticket, and finding a review point's page, can't be stopped.
-        tid = t["id"] if t and kind != "locate" and (kind != "triage" or t["title"]) else None
+        tid = t["id"] if t and (kind != "triage" or t["title"]) else None   # sorting a new ticket can't be stopped
 
         mine = None
 
@@ -526,8 +521,7 @@ class Engine:
                 return
             plan = d.get("then") == "plan"                    # try it, then we keep talking: back to Plan
             if not gitops.has_changes(p):                     # an answer, or nothing needed changing
-                self._finish(t, reply, d.get("review_point"), changed=False, details=details, plan=plan,
-                             page=d.get("review_page"))
+                self._finish(t, reply, d.get("review_point"), changed=False, details=details, plan=plan)
                 return
             sha = gitops.commit(p, t["id"], t["title"], reply)
             db.add_commit(t["id"], p.slug, sha)
@@ -537,7 +531,7 @@ class Engine:
             self.status["build"] = f"deploying #{t['id']} ({p.slug})"
             ok, out = gitops.deploy(p, sha)
             if ok:
-                self._finish(t, reply, d.get("review_point"), details=details, plan=plan, page=d.get("review_page"))
+                self._finish(t, reply, d.get("review_point"), details=details, plan=plan)
                 return
             attempts = t["attempts"] + 1
             db.update_thread(t["id"], attempts=attempts)
@@ -551,11 +545,8 @@ class Engine:
 
     def _build_run(self, t: dict, p: Project, prompt: str) -> claude.Result:
         system = prompt_file("build.md")
-        about = p.notes.strip()
-        if self.cfg.preview_url(p):
-            about += f"\n- The dev app I check review points on (review_page): {self.cfg.preview_url(p)}"
-        if about.strip():
-            system += "\n\n## About this project\n" + about.strip()
+        if p.notes:
+            system += "\n\n## About this project\n" + p.notes
         model = self.cfg.models["build"]
         given = max((m["id"] for m in db.messages(t["id"])), default=0)   # what this run is given
         full = int(self.cfg.container["run_timeout_min"]) * 60
@@ -582,17 +573,12 @@ class Engine:
         return {"state": "done" if done else "waiting", "now": 0}
 
     def _finish(self, t: dict, summary: str, review_point: str | None, changed: bool = True, details: str = "",
-                plan: bool = False, page=None) -> None:
+                plan: bool = False) -> None:
         """A change is done and closes itself; an answer waits for me. Anything with a review point (new, or from an
         earlier attempt) goes (back) on the review list. With plan (Claude is sure I want to try it and keep talking),
         it goes back to Open as a Plan chat instead of closing."""
         db.add_message(t["id"], "claude", summary, details=details)
         point = (review_point or "").strip() or None
-        page = page_json(page)
-        if point:                                 # a new point: its page, or NULL so it's looked for
-            review_page = page
-        else:                                     # the earlier point stays: so does its page, unless a new one's given
-            review_page = page or t["review_page"]
         if not point and t["review_point"] and changed:
             point = t["review_point"]
             if not point.endswith("(another attempt)"):
@@ -602,40 +588,7 @@ class Engine:
         if plan and after["state"] != "queued":
             after.update(state="waiting", mode="ask")
         db.update_thread(t["id"], summary=summary[:300], review_point=point or t["review_point"],
-                         review_page=review_page, review_state=review_state, resume=0, attempts=0, **after)
-        if review_state == "open" and review_page is None:
-            self.locate_wake.set()
-
-    # --- review points' pages -------------------------------------------------------------------------------------
-
-    def locate_step(self) -> bool:
-        """An open review point with no page yet (from before review_page, or a build that didn't give one), in a
-        project with a dev app address: a short read-only run finds where to check it."""
-        if time.time() < self.chat_paused_until:
-            return False
-        t = next((t for t in self.review_items() if t["review_page"] is None and t["id"] not in self.locate_tried
-                  and self.cfg.preview_url(self.project(t["project"]))), None)
-        if not t:
-            return False
-        p = self.project(t["project"])
-        shas = [c["sha"] for c in db.commits("thread_id = ?", (t["id"],))]
-        prompt = (f"The dev app: {self.cfg.preview_url(p)}\n\nReview point: {t['review_point']}\n"
-                  f"Thread #{t['id']}: {t['title']}\nWhat was changed: {t['summary'] or '(not given)'}\n"
-                  f"Its commits (in /work): {', '.join(shas) or '(none recorded)'}")
-        model = self.cfg.models.get("locate", self.cfg.models["triage"])
-        r = self._record("locate", t, p, model, lambda logfile, on_start: claude.run(
-            self.cfg, p, kind="locate", prompt=prompt, system=prompt_file("locate.md"), model=model, readonly=True,
-            timeout_s=600, log_path=logfile, persist=False, on_start=on_start))
-        if not r.ok or r.data is None:
-            self.locate_tried.add(t["id"])        # tried again after a restart
-            if r.limit_hit:
-                self.chat_paused_until = self._limit_pause(r)
-            log.info("couldn't find the page for #%s: %s", t["id"], (r.error or "no JSON")[:200])
-            return True
-        with db.connect() as c:                   # not update_thread: finding the page doesn't move the ticket
-            c.execute("UPDATE threads SET review_page = ? WHERE id = ? AND review_page IS NULL AND review_point = ?",
-                      (page_json(r.data) or "", t["id"], t["review_point"]))
-        return True
+                         review_state=review_state, resume=0, attempts=0, **after)
 
     # --- feedback boxes ----------------------------------------------------------------------------------------------
 
@@ -911,36 +864,6 @@ class Engine:
                     ok, out = gitops.sh(p, p.check.replace("{sha}", head))
                     redeploy += ("\ncheck ok" if ok else "\ncheck failed: " + out)
             return {"moved": moved, "held": held, "release": release_out, "redeploy": redeploy[-2000:]}
-
-
-def page_json(v) -> str | None:
-    """A build's (or a locate run's) review_page as stored: JSON {path, text}, or None when there's no usable one."""
-    if not isinstance(v, dict) or not isinstance(v.get("path"), str) or not v["path"].strip():
-        return None
-    path = v["path"].strip()
-    if "://" in path:                           # a whole URL: keep only what follows the address
-        path = "/" + path.split("://", 1)[1].partition("/")[2]
-    page = {"path": path if path.startswith(("/", "#", "?")) else "/" + path}
-    if isinstance(v.get("text"), str) and v["text"].strip():
-        page["text"] = " ".join(v["text"].split())[:120]
-    return json.dumps(page)
-
-
-def review_url(cfg: Config, t: dict) -> str | None:
-    """Review's Open link: the dev app at the review point's page, scrolled to (and highlighting) its text, using a
-    text fragment (#:~:text=…, Chrome and others; elsewhere it just opens the page)."""
-    base = cfg.preview_url(cfg.projects[t["project"]]) if t["project"] in cfg.projects else ""
-    if not base or not t.get("review_page"):
-        return None
-    try:
-        page = json.loads(t["review_page"])
-    except (TypeError, json.JSONDecodeError):
-        return None
-    url = base + page["path"]
-    if page.get("text"):
-        frag = quote(page["text"], safe="").replace("-", "%2D")   # - and , mean something in a text fragment
-        url += (":~:text=" if "#" in url else "#:~:text=") + frag
-    return url
 
 
 def ask_line(text: str) -> str:

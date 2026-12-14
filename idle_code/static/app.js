@@ -540,9 +540,12 @@ async function loadReview() {
   const slug = $("#review").dataset.project;
   const d = await api(`/api/review/${encodeURIComponent(slug)}`);
   $("#review-what").textContent = slug;
+  const open = $("#review-open");          // the dev app, to try the points in
+  open.hidden = !d.preview;
+  if (d.preview) { open.href = d.preview; open.innerHTML = I.open; }
   $("#r-list").innerHTML = d.points.length ? "<div>" + d.points.map((p) => `<div class="point" data-id="${p.id}">
       <div class="line"><div class="text">${esc(p.point)}<div class="sub">${esc(p.title)}</div></div>
-        ${p.url ? `<a class="open" href="${esc(p.url)}" target="_blank" rel="noopener" title="Open where it changed">${I.open}</a>` : ""}<button class="tick" title="Works">${I.check}</button><button class="no" title="Not right">${I.x}</button></div>
+        <button class="tick" title="Works">${I.check}</button><button class="no" title="Not right">${I.x}</button></div>
       <form hidden><input type="text" placeholder="What isn't right?"><button class="btn primary">Send</button></form></div>`).join("") + "</div>"
     : `<div class="empty">Nothing to check</div>`;
 }
