@@ -333,10 +333,11 @@ class Engine:
             return False
         p = self.project(t["project"])
         reading = budget.current(self.cfg, p)
-        ok, why = budget.may_start(self.cfg, reading, db.first_reading_since(budget.day_start(self.cfg)))
+        night = not t["now"]                    # started by the night window: it stays inside it
+        ok, why = budget.may_start(self.cfg, reading, db.first_reading_since(budget.day_start(self.cfg)), night=night)
         self.status["gate"] = why
         if not ok:
-            self.build_wake.wait(600)
+            self.build_wake.wait(budget.retry_in(self.cfg, reading, night))
             return False
         with self.lock:
             self.build(t)
@@ -373,7 +374,8 @@ class Engine:
             if not r.ok:
                 if r.limit_hit:
                     self.builds_paused_until = self._limit_pause(r)
-                db.update_thread(t["id"], state="queued", resume=1, attempts=t["attempts"] + (not r.limit_hit),
+                failed = not (r.limit_hit or r.night_cut)      # only real failures count towards deploy_attempts
+                db.update_thread(t["id"], state="queued", resume=1, attempts=t["attempts"] + failed,
                                  session_id=r.session_id or t["session_id"])
                 db.add_message(t["id"], "idle", "Build stopped before finishing (" +
                                ("usage limit" if r.limit_hit else r.error[:300]) + "); it carries on next time.")
@@ -419,10 +421,16 @@ class Engine:
             system += "\n\n## About this project\n" + p.notes
         model = self.cfg.models["build"]
         given = max((m["id"] for m in db.messages(t["id"])), default=0)   # what this run is given
+        full = int(self.cfg.container["run_timeout_min"]) * 60
+        timeout = full
+        if not t["now"]:                          # a night build ends with the night: the day's windows are mine
+            timeout = max(60, min(full, int(budget.night_left(self.cfg))))
         r = self._record("build", t, p, model, lambda logfile: claude.run(
             self.cfg, p, kind="build", prompt=prompt, system=system, model=model, session_id=t["session_id"],
-            attachments=attachments_dir(p.slug), timeout_s=int(self.cfg.container["run_timeout_min"]) * 60,
-            log_path=logfile))
+            attachments=attachments_dir(p.slug), timeout_s=timeout, log_path=logfile))
+        if r.timed_out and timeout < full:
+            r.night_cut = True
+            r.error = f"the night ended at {self.cfg.night_end}"
         db.mark_seen(t["id"], up_to=given)
         if r.session_id:
             db.update_thread(t["id"], session_id=r.session_id)

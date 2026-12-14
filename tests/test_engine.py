@@ -572,3 +572,24 @@ def test_report_merged_into_its_own_chat_is_split_back_out(setup):
 
     e.recover()                                                                # only once
     assert len(db.messages(chat)) == 4 and len(db.messages(rep)) == len(moved)
+
+
+def test_night_build_ends_with_the_night_and_is_not_a_failure(setup, monkeypatch):
+    e, repo, origin, script = setup
+    monkeypatch.setattr(budget, "in_night", lambda *a: True)
+    monkeypatch.setattr(budget, "night_left", lambda *a: 1200.0)       # 07:40
+    tid = e.new_ticket("demo", "make it blue")
+    script.append({"kind": "triage", "data": {"title": "Blue", "size": "S", "related": []}})
+    e.chat_step()
+    seen = {}
+
+    def cut_run(cfg, p, *, kind, timeout_s=None, **kw):
+        seen["timeout"] = timeout_s
+        return claude.Result(ok=False, timed_out=True, error=f"stopped after {timeout_s // 60} minutes")
+
+    monkeypatch.setattr(claude, "run", cut_run)
+    assert e.build_step()
+    t = db.thread(tid)
+    assert seen["timeout"] == 1200                                       # not the 90-minute run limit
+    assert t["state"] == "queued" and t["resume"] == 1 and t["attempts"] == 0
+    assert "night ended" in db.messages(tid)[-1]["text"]

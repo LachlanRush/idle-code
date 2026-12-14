@@ -166,15 +166,25 @@ line (the documented source) does not run in headless runs.
   (one-word reply on Haiku) to get a fresh one.
 
 **Rule, checked only when a build is about to start:**
-- **Daily share:** a day runs from the end of one night window to the next. Weekly usage may rise by at most
-  1/7 (≈ 14.3 %) minus a buffer in that day, counting everything idle-code ran that day (**now** runs
-  too). If it has already risen that much, no more builds until the next day. This spreads the account's
-  allowance over the week.
-- **5-hour window:** start only if it's under 90 %. If a build hits the 5-hour limit anyway, it waits for
-  the reset and resumes.
-- Nothing is checked or stopped mid-build. A build that starts just under the line may finish a bit over, which is what
-  the buffer is for: start at 2 % of weekly, then set it from the metrics.
-- Using two 5-hour windows in one night comes later.
+- **Pace the week, don't cap the day at 1/7.** The aim is to use everything that won't take the week over 100 % (less
+  a 2 % buffer) by the weekly reset. A budget day runs from the end of one night window (08:00) to the next, and its
+  allowance is set from the reading at its start: what's left of the week, less 1/7 kept for the reset day's daytime
+  (when the week resets in the daytime, e.g. Wednesday 21:00, before that day's night), shared over the nights left
+  before the reset. E.g. Monday at 27 % with the reset on Wednesday 21:00: (98 − 27 − 14.3) / 2 ≈ 28 % each for
+  Monday and Tuesday; the reset day gets all that's left. After a reset the new week is shared out the same way
+  (≈ 12 % a day to begin with, more later if days underspend). The day's allowance counts everything on that account
+  that day: my own chats and Build nows in the daytime, then the night's builds.
+- **Nights are idle-code's, days are mine.** Automatic builds only start between 22:00 and 08:00; nothing starts by
+  itself in the daytime. A night build stops at 08:00 at the latest (its time limit is cut to the night's end), and
+  none starts in the last 10 minutes; one stopped at 08:00 carries on the next night, and doesn't count as a failed
+  attempt. Builds marked Now aren't held to the night.
+- **5-hour windows, rolling from 22:00:** a build starts only while the window is under 90 %. A window that runs past
+  08:00 is used only for its night part: one from 04:00 to 09:00 only up to 90 % × 4/5 = 72 %, leaving the rest for
+  me. When only the 5-hour window is in the way, the next check is just after it resets, so the next window is taken
+  as soon as it opens; a build that hits the limit anyway waits for the reset and resumes. Two windows fit a night
+  (22:00–03:00 and 03:00–08:00) when the first starts at 22:00.
+- Nothing is checked or stopped mid-build except at the night's end. A build that starts just under the line may finish
+  a bit over, which is what the buffer is for.
 
 **Metrics, per run:** thread, kind (triage / ask / build / probe), size, start and end usage for both windows,
 tokens, Claude's cost estimate, duration, outcome.

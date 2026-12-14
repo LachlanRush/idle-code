@@ -28,6 +28,7 @@ class Result:
     reading: dict | None = None         # the account's usage, from the run's rate_limit_event
     limit_hit: bool = False             # stopped by the 5-hour or weekly limit
     timed_out: bool = False
+    night_cut: bool = False             # a night build stopped because the night ended (not a failure)
     error: str = ""
     log: str = ""
 
