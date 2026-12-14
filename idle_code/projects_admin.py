@@ -513,6 +513,47 @@ def add_to_config(p: Project, how: str) -> Path:
     return path
 
 
+def remove_from_config(slug: str) -> Path | None:
+    """Take the project's [[projects]] table out of config.toml (as text: the rest of the file, comments and all, stays;
+    so do the comment lines just above the table, which describe it). The old file is kept beside it. None when
+    there's no config.toml or the project isn't in it."""
+    path = config.HOME_DIR / "config.toml"
+    if not path.exists():
+        return None
+    old = path.read_text()
+    raw = tomllib.loads(old)
+    if slug not in [x.get("slug") for x in raw.get("projects", [])]:
+        return None
+    lines = old.splitlines(keepends=True)
+    headers = [i for i, line in enumerate(lines) if re.match(r"\s*\[", line)]
+    for h in headers:
+        if not re.match(r"\s*\[\[\s*projects\s*\]\]", lines[h]):
+            continue
+        end = next((j for j in headers if j > h), len(lines))
+        if end < len(lines):
+            while end > h + 1 and lines[end - 1].lstrip().startswith("#"):   # the next table's comments stay
+                end -= 1
+        start = h
+        while start > 0 and lines[start - 1].lstrip().startswith("#"):
+            start -= 1
+        rest = lines[:start] + lines[end:]
+        if 0 < start < len(rest) and not rest[start - 1].strip() and not rest[start].strip():
+            del rest[start]                                                   # no double blank line where it was
+        new = "".join(rest)
+        try:
+            got = tomllib.loads(new)
+        except tomllib.TOMLDecodeError:
+            continue
+        want = {**raw, "projects": [x for x in raw["projects"] if x.get("slug") != slug]}
+        if got == want:
+            path.with_name(f"config.toml.before-removing-{slug}").write_text(old)
+            tmp = path.with_suffix(".toml.new")
+            tmp.write_text(new)
+            tmp.replace(path)
+            return path
+    raise Refused(f"Couldn't take {slug} out of config.toml cleanly")
+
+
 def create(cfg: Config, req: Request) -> Project:
     """Do what plan() listed. On a failure, whatever was done on this PC is undone and the reason given."""
     pl = plan(cfg, req)

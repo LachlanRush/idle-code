@@ -46,6 +46,9 @@ PLAN_NOW = ("This is a Plan run now (not a build): answer or plan, read-only, an
             "your instructions (ask, reply). Don't apologise for not building: I switch to Build when I'm ready.\n\n")
 STOPPED_NOTE = ("I stopped your last build part-way. The work it had done is back in /work: carry on from it, taking "
                 "my new messages into account.\n\n")
+# Projects I've asked to remove: taken out of config.toml once, the next time the service starts (a project added again
+# later from the page stays). Their chats stay in the database, off the board and out of Review.
+REMOVED_PROJECTS = ("tea-timer",)
 LOOK_OVER = ("This project has just been added to idle-code. Look it over and tell me: how to run it and test it, what "
              "it needs installed in its container (anything system-level goes in .idle/Dockerfile when we build), "
              "anything that needs tidying before you can work on it, and how it could be deployed. Don't change "
@@ -128,7 +131,22 @@ class Engine:
         ROLLED_BACK.unlink(missing_ok=True)
         err.unlink(missing_ok=True)
 
+    def drop_removed_projects(self) -> None:
+        for slug in REMOVED_PROJECTS:
+            if db.kv_get(f"removed:{slug}"):
+                continue
+            if slug in self.cfg.projects:
+                try:
+                    where = projects_admin.remove_from_config(slug)
+                except Exception:
+                    log.exception("couldn't take %s out of config.toml", slug)
+                    continue
+                self.cfg.projects = {k: v for k, v in self.cfg.projects.items() if k != slug}
+                log.info("removed project %s%s", slug, f" from {where}" if where else "")
+            db.kv_set(f"removed:{slug}", "1")
+
     def start(self) -> None:
+        self.drop_removed_projects()
         self.recover()
         self.report_rollback()
         for name, step, wake, idle_s in (("chat", self.chat_dispatch, self.chat_wake, 30),

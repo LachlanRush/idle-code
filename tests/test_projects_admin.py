@@ -216,3 +216,53 @@ def test_working_straight_on_main_and_not_pushing(tmp_path):
     assert sh(origin, "git", "branch") == ""                         # nothing pushed
     sha = sh(repo, "git", "rev-parse", "--short", "HEAD")
     assert gitops.to_main(p, [(1, sha), (1, sha), (2, sha)]) == ([1, 2], {}, "")
+
+
+TEA_TIMER = '''# A test project for trying idle-code out (setup: projects/tea-timer/). Its "GitHub" is a bare repo on this PC, and
+# "deployed" means copied to a folder served at http://<PC Tailscale address>:8790.
+[[projects]]
+slug = "tea-timer"
+short = "tt"                         # bridge idl-tt
+path = "~/Projects/tea-timer"
+network = "idle-tea-timer"
+dev_branch = "dev"
+main_branch = "main"
+deploy = [
+  { run = "rsync -a --delete ./ ~/x/ && git rev-parse --short HEAD > ~/x/VERSION" },
+]
+check = "curl -sf http://127.0.0.1:8790/VERSION | grep -q {sha}"
+
+'''
+
+
+def config_with_tea_timer(tmp_path, monkeypatch):
+    example = (config.REPO / "config.example.toml").read_text()
+    at = example.index("# idle-code itself")
+    home_dir = tmp_path / "config"
+    home_dir.mkdir()
+    (home_dir / "config.toml").write_text(example[:at] + TEA_TIMER + example[at:])
+    monkeypatch.setattr(config, "HOME_DIR", home_dir)
+    return home_dir / "config.toml", example
+
+
+def test_remove_from_config_takes_out_just_that_project(tmp_path, monkeypatch):
+    path, example = config_with_tea_timer(tmp_path, monkeypatch)
+    before = path.read_text()
+    assert pa.remove_from_config("tea-timer") == path
+    assert path.read_text() == example                       # everything else as it was, comments and all
+    assert path.with_name("config.toml.before-removing-tea-timer").read_text() == before
+    assert pa.remove_from_config("tea-timer") is None        # not there any more: nothing to do
+
+
+def test_removed_project_goes_once_at_start(tmp_path, monkeypatch):
+    path, example = config_with_tea_timer(tmp_path, monkeypatch)
+    db.path().unlink(missing_ok=True)
+    cfg = config.load(path)
+    db.init(list(cfg.projects))
+    e = engine.Engine(cfg)
+    e.drop_removed_projects()
+    assert "tea-timer" not in e.cfg.projects and "tea-timer" not in config.load(path).projects
+    path.write_text(example.replace("# idle-code itself", TEA_TIMER + "# idle-code itself"))   # added again later
+    e.cfg = config.load(path)
+    e.drop_removed_projects()
+    assert "tea-timer" in e.cfg.projects and "tea-timer" in config.load(path).projects
