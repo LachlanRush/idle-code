@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS threads (
   asked_by TEXT,                    -- unused (from before questions and builds were one kind of run)
   attempts INTEGER NOT NULL DEFAULT 0, -- failed deploys handed back to Claude, this night
   read_upto INTEGER NOT NULL DEFAULT 0, -- the last message id I've seen on the page: anything later not by me is unread
+  position REAL,                    -- where I dragged it in its list (NULL: not dragged): see sort_key
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL
 );
@@ -112,6 +113,8 @@ def init(projects: list[str]) -> None:
             c.execute("ALTER TABLE threads ADD COLUMN merged_into INTEGER")
         if "related" not in cols:
             c.execute("ALTER TABLE threads ADD COLUMN related TEXT")
+        if "position" not in cols:
+            c.execute("ALTER TABLE threads ADD COLUMN position REAL")
         if "read_upto" not in cols:
             # Everything there already counts as read, so the board doesn't light up all at once.
             c.execute("ALTER TABLE threads ADD COLUMN read_upto INTEGER NOT NULL DEFAULT 0")
@@ -202,9 +205,53 @@ def update_thread(thread_id: int, **fields) -> None:
     if not fields:
         return
     fields["updated_at"] = now()
-    cols = ", ".join(f"{k} = ?" for k in fields)
     with connect() as c:
+        if "state" in fields and "position" not in fields:
+            old = c.execute("SELECT state, title FROM threads WHERE id = ?", (thread_id,)).fetchone()
+            to = which_list(fields["state"], fields.get("title", old["title"] if old else ""))
+            if old and to and to != which_list(old["state"], old["title"]):
+                # Into another list: the end of the queue, or the top of Open (where it'd be by updated_at).
+                fields["position"] = fields["updated_at"] if to == "queued" else None
+        cols = ", ".join(f"{k} = ?" for k in fields)
         c.execute(f"UPDATE threads SET {cols} WHERE id = ?", (*fields.values(), thread_id))
+
+
+# --- the two lists, and their order ---------------------------------------------------------------------------------
+
+def which_list(state: str, title: str | None) -> str | None:
+    """open: waiting on me. queued: being checked for build, waiting to build, or running. None: off the board.
+    A new ticket (no title yet) is read in Open, since most become chats."""
+    if state in ("waiting", "discussing") or (state == "triage" and not title):
+        return "open"
+    if state in ("triage", "queued", "building"):
+        return "queued"
+    return None
+
+
+def sort_key(t: dict) -> float:
+    """Where a thread sits in its list, smallest first. Queued: oldest first, or where I dragged it (the order they're
+    built in). Open: the latest activity first, or where I dragged it: a dragged one stays put, the rest still rise
+    when something happens in them."""
+    if which_list(t["state"], t["title"]) == "open":
+        return -(t["position"] if t["position"] is not None else t["updated_at"])
+    return t["position"] if t["position"] is not None else t["created_at"]
+
+
+def place(thread_id: int, above: int | None, below: int | None) -> None:
+    """Dragged in its list to between `above` and `below` (either None at an end). Keys are floats: halving the gap
+    runs out after ~20 drops into the very same gap, and then it ties with its neighbour (and the id decides)."""
+    t = thread(thread_id)
+    keys = [sort_key(o) if n is not None and (o := thread(n)) else None for n in (above, below)]
+    a, b = keys
+    if a is not None and b is not None:
+        key = (a + b) / 2 if a < b else a
+    elif a is not None or b is not None:
+        key = a + 1 if a is not None else b - 1
+    else:
+        return
+    sign = -1 if which_list(t["state"], t["title"]) == "open" else 1
+    with connect() as c:
+        c.execute("UPDATE threads SET position = ? WHERE id = ?", (sign * key, thread_id))
 
 
 def thread(thread_id: int) -> dict | None:

@@ -85,6 +85,12 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .item { position: relative; display: block; width: 100%; text-align: left; padding: 9px 11px 10px; border-radius: 10px;
   cursor: pointer; transition: background .12s; }
 .item:hover { background: var(--hover); }
+/* Dragging one into place: it lifts and follows the finger; nothing else reacts to hover meanwhile. */
+.list > .item { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.item.dragging { z-index: 2; background: var(--sel); box-shadow: var(--shadow); cursor: grabbing; transition: none;
+  animation: none; }
+.list.sorting { cursor: grabbing; }
+.list.sorting .item:not(.dragging) { pointer-events: none; }
 .item.on { background: var(--sel); }
 .item-title { display: flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 550; color: var(--text);
   white-space: nowrap; overflow: hidden; }

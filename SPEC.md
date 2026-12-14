@@ -125,8 +125,8 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
 ## 7. Runs
 
 - One run at a time, for every project together.
-- **Picking the next one:** a build cut off by the 5-hour limit resumes first. Otherwise the oldest queued thread of the
-  highest-priority project that has one goes next.
+- **Picking the next one:** a build cut off by the 5-hour limit resumes first. Otherwise the first queued thread (in the order
+  shown in Queued, which I can drag) of the highest-priority project that has one goes next.
 - **When runs happen:** in the night window (22:00–08:00, adjustable), or straight away for a thread sent as **now**.
   Both are subject to the usage check (§9).
 - **Where:** directly in the project's repository, on `dev`. idle-code owns it: I don't open project repositories
@@ -355,6 +355,10 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
   follows, if one is running). Plan + send takes it off the queue and back to Open: with words, or if Claude never answered
   my last message, answered straight away; otherwise it just waits there for me. Not while it's running. A build that was cut off has its work
   parked until it's built again.
+- **Order**: both lists can be dragged into the order I like (press and hold on the phone; Alt+↑/↓ on a focused
+  one). Queued is the order they're built in (one that's running, then one that was cut off, stay on top); a new one
+  joins the end. Open is newest activity first, except the ones I dragged, which stay where I put them. A ticket
+  that moves to the other list loses its place there.
 - Phone: the two lists stacked; tapping one opens its chat full screen with a back arrow.
 - Dark or light follows the system.
 - The review list (§8), as a dialog.

@@ -361,7 +361,7 @@ class Engine:
         cands = [t for t in db.threads("state = 'queued'")
                  if (night or t["now"]) and t["project"] in self.cfg.projects
                  and t["attempts"] < self.cfg.container["deploy_attempts"]]
-        cands.sort(key=lambda t: (-t["resume"], order.get(t["project"], 99), t["created_at"]))
+        cands.sort(key=lambda t: (-t["resume"], order.get(t["project"], 99), db.sort_key(t), t["id"]))
         return cands[0] if cands else None
 
     def build_step(self) -> bool:

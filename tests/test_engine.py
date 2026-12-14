@@ -843,3 +843,58 @@ def test_build_sent_before_the_plan_answer_starts_needs_no_kill(setup, monkeypat
     t = db.thread(tid)
     assert not killed and (t["state"], t["mode"]) == ("triage", "build")
     assert db.messages(tid)[-1]["text"] == "build it with that"                          # no note: nothing was cut
+
+
+def test_dragging_orders_both_lists_and_the_builds(setup, monkeypatch):
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    e, repo, origin, script = setup
+    c = TestClient(web.create_app(e))
+    q = [db.new_thread("demo", state="queued", title=f"Q{i}") for i in range(3)]
+    o = [db.new_thread("demo", state="waiting", title=f"O{i}") for i in range(3)]
+    for i, t in enumerate(o):                                  # O2 is the latest activity
+        db.update_thread(t, ask="x")
+    col = lambda: c.get("/api/board").json()["projects"][0]
+    ids = lambda k: [t["id"] for t in col()[k]]
+    assert ids("pending") == q and ids("answered") == o[::-1]
+
+    # Queued: Q2 dragged to the top, then Q0 between Q2 and Q1. That's the order they're built in.
+    c.post(f"/api/threads/{q[2]}/place", json={"above": None, "below": q[0]})
+    c.post(f"/api/threads/{q[0]}/place", json={"above": q[2], "below": q[1]})
+    assert ids("pending") == [q[2], q[0], q[1]]
+    monkeypatch.setattr(budget, "in_night", lambda cfg: True)
+    assert e.next_build()["id"] == q[2]
+
+    # Open: O0 dragged to the top stays there; one not dragged still rises when something happens in it.
+    c.post(f"/api/threads/{o[0]}/place", json={"above": None, "below": o[2]})
+    assert ids("answered") == [o[0], o[2], o[1]]
+    later = db.now() + 60
+    monkeypatch.setattr(db, "now", lambda: later)
+    db.update_thread(o[1], ask="new")
+    assert ids("answered") == [o[1], o[0], o[2]]
+    db.update_thread(o[0], ask="new too")                    # dragged: stays where I put it
+    assert ids("answered") == [o[1], o[0], o[2]]
+
+    # Into the other list: a queued one goes to the end of the queue; one going back to Open is at the top.
+    db.update_thread(o[0], state="queued")
+    assert ids("pending") == [q[2], q[0], q[1], o[0]]
+    db.update_thread(q[2], state="waiting")
+    assert ids("answered")[0] == q[2]
+    assert ids("pending") == [q[0], q[1], o[0]]
+    db.update_thread(q[0], state="building")                 # still the queue: keeps its place (and runs on top)
+    db.update_thread(q[0], state="queued", resume=1)
+    assert db.thread(q[0])["position"] is not None and ids("pending")[0] == q[0]
+
+
+def test_new_ticket_sorted_into_queue_joins_the_end(setup):
+    e, repo, origin, script = setup
+    first = db.new_thread("demo", state="queued", title="First")
+    db.place(first, None, None)                              # no neighbours: nothing changes
+    tid = e.new_ticket("demo", "make it blue")
+    assert db.which_list(db.thread(tid)["state"], db.thread(tid)["title"]) == "open"   # being sorted, in Open
+    script.append({"kind": "triage", "data": {"title": "Blue", "size": "S", "related": []}})
+    assert e.chat_step()
+    # Moved first to the top, then the new one: it still goes after it.
+    db.place(first, None, tid)
+    keys = sorted(db.threads("state = 'queued'"), key=db.sort_key)
+    assert [t["id"] for t in keys] == [first, tid]

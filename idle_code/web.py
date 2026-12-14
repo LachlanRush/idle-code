@@ -36,6 +36,12 @@ class Read(BaseModel):
     upto: int
 
 
+class Place(BaseModel):
+    """Dragged in its list: the chats now above and below it (None at an end)."""
+    above: int | None = None
+    below: int | None = None
+
+
 class NewProject(BaseModel):
     """＋ next to the tabs. confirm=false: check it and say what it would change; true: do it."""
     text: str
@@ -92,10 +98,11 @@ def create_app(engine: Engine) -> FastAPI:
                                       "editable": m["id"] in can_edit} for m in msgs]}
                 # A new ticket is read in Open (most become chats); one submitted for build is checked in Queued,
                 # and bounces back to Open if there isn't enough to go on.
-                is_open = t["state"] in ("waiting", "discussing") or (t["state"] == "triage" and not t["title"])
-                (answered if is_open else pending).append(item)
-            pending.sort(key=lambda i: (i["state"] != "building", not i["now"], i["created_at"]))
-            answered.sort(key=lambda i: -i["updated_at"])
+                item["key"] = (db.sort_key(t), t["id"])
+                (answered if db.which_list(t["state"], t["title"]) == "open" else pending).append(item)
+            # Queued: in the order they're built (a running one, then one that was cut off, first).
+            pending.sort(key=lambda i: (i["state"] != "building", not i["resume"], i.pop("key")))
+            answered.sort(key=lambda i: i.pop("key"))
             cols.append({"slug": slug, "pending": pending, "answered": answered,
                          "review": sum(1 for t in review if t["project"] == slug)})
         return {"projects": cols, "usage": budget.status(cfg), "status": engine.status, "version": VERSION,
@@ -161,6 +168,13 @@ def create_app(engine: Engine) -> FastAPI:
         """The chat was on screen up to this message: its blue dot goes."""
         check_thread(tid)
         db.mark_read(tid, body.upto)
+        return {"ok": True}
+
+    @app.post("/api/threads/{tid}/place")
+    def place(tid: int, body: Place):
+        """Dragged to another place in Open or Queued. Queued: that's the order they're built in."""
+        check_thread(tid)
+        db.place(tid, body.above, body.below)
         return {"ok": True}
 
     @app.post("/api/threads/{tid}/now")

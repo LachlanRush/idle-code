@@ -111,7 +111,9 @@ function item(t, sel, arrived) {
   const busy = busyWord(t);
   const canNow = !open && !t.now && t.state === "queued";
   const canClose = t.state !== "building" && t.state !== "discussing";
-  return `<div class="item ${t.id === sel ? "on" : ""} ${arrived ? "arrived" : ""}" data-open="${t.id}" role="button" tabindex="0">
+  // Running, or cut off part-way: it stays at the top of Queued, so it isn't dragged.
+  const fixed = t.state === "building" || (!open && t.resume);
+  return `<div class="item ${t.id === sel ? "on" : ""} ${arrived ? "arrived" : ""}" data-open="${t.id}" ${fixed ? "data-fixed" : ""} role="button" tabindex="0">
       <div class="item-title"><span class="t">${esc(titleOf(t))}</span>
         ${busy ? `<span class="dot busy" title="${busy}"></span>` : t.unread ? `<span class="dot unread" title="Unread"></span>` : ""}
         ${canNow || canClose ? `<span class="acts">
@@ -278,6 +280,7 @@ async function loadBoard() {
 }
 
 function render() {
+  if (drag) { drag.missed = true; return; }    // not under my finger (it may become a drag): drawn when I let go
   if (!board) return;
   const slugs = board.projects.map((p) => p.slug);
   let {slug, sel, chat} = where();
@@ -309,6 +312,104 @@ function render() {
 
   renderThread(p, t);
   markRead(t);
+}
+
+// ---------- dragging the lists into my order ----------
+// Mouse: drag one. Phone: press and hold, then drag (moving straight away scrolls). Alt+↑/↓ on a focused one.
+// Queued is the order they're built in; one running or cut off stays on top. Only within its own list.
+let drag = null;             // {el, list, x0, y0, y, top0, order, on, timer}
+let dragEnded = 0;           // the click that ends a drag doesn't open the chat
+const listIds = (list) => [...list.querySelectorAll(":scope > .item")].map((x) => +x.dataset.open);
+
+document.addEventListener("pointerdown", (e) => {
+  const it = e.target.closest(".list > .item");
+  if (!it || e.button || e.target.closest(".act") || it.dataset.fixed || it.parentElement.children.length < 2) return;
+  const touchy = e.pointerType !== "mouse";
+  drag = {el: it, list: it.parentElement, x0: e.clientX, y0: e.clientY, y: e.clientY, touch: touchy, on: false};
+  if (touchy) drag.timer = setTimeout(startDrag, 350);
+});
+function startDrag() {
+  const d = drag;
+  if (!d || d.on || !d.el.isConnected) return;
+  d.on = true;
+  d.top0 = d.el.getBoundingClientRect().top;
+  d.order = listIds(d.list);
+  d.el.classList.add("dragging");
+  d.list.classList.add("sorting");
+  if (d.touch) navigator.vibrate?.(10);
+  requestAnimationFrame(autoScroll);
+}
+addEventListener("pointermove", (e) => {
+  if (!drag) return;
+  drag.y = e.clientY;
+  if (!drag.on) {
+    if (Math.hypot(e.clientX - drag.x0, e.clientY - drag.y0) < (drag.touch ? 8 : 5)) return;
+    if (drag.touch) return endDrag();          // a swipe before the hold: it scrolls
+    startDrag();
+  }
+  moveDrag();
+});
+// Where it would go: before the first one (that can move) whose middle is below my finger. It follows the finger.
+function moveDrag() {
+  const {el, list, y} = drag;
+  const others = [...list.querySelectorAll(":scope > .item:not([data-fixed])")].filter((x) => x !== el);
+  const before = others.find((x) => { const r = x.getBoundingClientRect(); return y < r.top + r.height / 2; }) || null;
+  if (el.nextElementSibling !== before) list.insertBefore(el, before);
+  el.style.transform = "";
+  el.style.transform = `translateY(${drag.top0 + (y - drag.y0) - el.getBoundingClientRect().top}px)`;
+}
+// Near the top or bottom of what scrolls (the list; the whole page on the phone): keep scrolling while held there.
+function autoScroll() {
+  if (!drag?.on) return;
+  let box = drag.list;
+  while (box && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) box = box.parentElement;
+  if (box) {
+    const r = box.getBoundingClientRect(), edge = 48, y = drag.y;
+    const by = y < r.top + edge ? -Math.ceil((r.top + edge - y) / 4) : y > r.bottom - edge ? Math.ceil((y - r.bottom + edge) / 4) : 0;
+    if (by) { const was = box.scrollTop; box.scrollTop += by; if (box.scrollTop !== was) moveDrag(); }
+  }
+  requestAnimationFrame(autoScroll);
+}
+function endDrag() {
+  const d = drag;
+  if (!d) return;
+  drag = null;
+  clearTimeout(d.timer);
+  if (!d.on) return d.missed && render();
+  dragEnded = Date.now();
+  d.el.classList.remove("dragging");
+  d.el.style.transform = "";
+  d.list.classList.remove("sorting");
+  const order = listIds(d.list);
+  if (order.join() === d.order.join()) return render();
+  placeItem(+d.el.dataset.open, order);
+}
+addEventListener("pointerup", endDrag);
+addEventListener("pointercancel", endDrag);
+// Holding still, then dragging: the page mustn't scroll instead, nor the long press open a menu or select text.
+document.addEventListener("touchmove", (e) => { if (drag?.on) e.preventDefault(); }, {passive: false});
+document.addEventListener("contextmenu", (e) => { if (drag) e.preventDefault(); });
+addEventListener("click", (e) => {
+  if (Date.now() - dragEnded < 500 && e.target.closest(".list")) { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
+
+// Put it there on the board straight away (no jumping back until the next load), and tell idle-code.
+async function placeItem(id, order) {
+  const p = board.projects.find((q) => q.slug === where().slug), i = order.indexOf(id);
+  for (const k of ["answered", "pending"]) {
+    if (p?.[k].some((t) => t.id === id)) p[k].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  }
+  render();
+  try { await post(`/api/threads/${id}/place`, {above: order[i - 1] ?? null, below: order[i + 1] ?? null}); } catch {}
+  await loadBoard();
+}
+function nudge(el, dir) {
+  const list = el.parentElement, order = listIds(list), id = +el.dataset.open, i = order.indexOf(id), j = i + dir;
+  const there = list.querySelector(`:scope > .item[data-open="${order[j]}"]`);
+  if (el.dataset.fixed || !there || there.dataset.fixed) return;
+  [order[i], order[j]] = [order[j], order[i]];
+  placeItem(id, order).then(() => document.querySelector(`.list > .item[data-open="${id}"]`)?.focus());
+  document.querySelector(`.list > .item[data-open="${id}"]`)?.focus();
 }
 
 // The open chat is on screen: what's in it has been read.
@@ -754,6 +855,10 @@ document.addEventListener("keydown", (e) => {
   // The report box too: Enter sends, Shift+Enter is a new line.
   if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target.closest?.("#report textarea")) { e.preventDefault(); sendReport(); }
   if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[data-open]")) { e.preventDefault(); e.target.click(); }
+  if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && e.target.matches?.(".list > .item")) {
+    e.preventDefault();
+    nudge(e.target, e.key === "ArrowUp" ? -1 : 1);
+  }
 });
 
 document.addEventListener("submit", async (e) => {
