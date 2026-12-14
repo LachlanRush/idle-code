@@ -273,9 +273,6 @@ async function loadBoard() {
   version ??= board.version;
   const live = new Set(board.projects.flatMap((p) => [...p.answered, ...p.pending]).filter((t) => t.running).map((t) => t.id));
   stopping.forEach((id) => { if (!live.has(id)) stopping.delete(id); });
-  const reviews = board.projects.reduce((n, p) => n + p.review, 0);
-  $("#review-btn").innerHTML = "Review" + (reviews ? ` <span class="badge">${reviews}</span>` : "");
-  $("#review-btn").disabled = !reviews;      // nothing to check: greyed out
   render();
 }
 
@@ -296,6 +293,10 @@ function render() {
     + (slugs.length > 1 ? `<button class="move" data-dir="-1" ${i ? "" : "disabled"} title="Higher priority">${I.left}</button>
       <button class="move" data-dir="1" ${i < slugs.length - 1 ? "" : "disabled"} title="Lower priority">${I.right}</button>` : "")
     + `<button class="move add-proj" data-add title="Add a project">${I.plus}</button>`;
+  // Review is per project: the open tab's points only, greyed out when it has nothing to check.
+  const reviews = p ? p.review : 0;
+  $("#review-btn").innerHTML = "Review" + (reviews ? ` <span class="badge">${reviews}</span>` : "");
+  $("#review-btn").disabled = !reviews;
   if (!p) { $("#open-list").innerHTML = `<div class="empty-list">No projects</div>`; return; }
 
   const t = findThread(p, sel);
@@ -490,16 +491,14 @@ async function saveEdit() {
 
 // ---------- review ----------
 async function loadReview() {
-  const d = await api("/api/review");
-  const slugs = Object.keys(d.projects);
-  $("#r-list").innerHTML = slugs.length ? slugs.map((slug) => `
-    <div>
-      <h3>${esc(slug)}</h3>
-      ${d.projects[slug].map((p) => `<div class="point" data-id="${p.id}">
-        <div class="line"><div class="text">${esc(p.point)}<div class="sub">${esc(p.title)}</div></div>
-          <button class="tick" title="Works">${I.check}</button><button class="no" title="Not right">${I.x}</button></div>
-        <form hidden><input type="text" placeholder="What isn't right?"><button class="btn primary">Send</button></form></div>`).join("")}
-    </div>`).join("") : `<div class="empty">Nothing to check</div>`;
+  const slug = $("#review").dataset.project;
+  const d = await api(`/api/review/${encodeURIComponent(slug)}`);
+  $("#review-what").textContent = slug;
+  $("#r-list").innerHTML = d.points.length ? "<div>" + d.points.map((p) => `<div class="point" data-id="${p.id}">
+      <div class="line"><div class="text">${esc(p.point)}<div class="sub">${esc(p.title)}</div></div>
+        <button class="tick" title="Works">${I.check}</button><button class="no" title="Not right">${I.x}</button></div>
+      <form hidden><input type="text" placeholder="What isn't right?"><button class="btn primary">Send</button></form></div>`).join("") + "</div>"
+    : `<div class="empty">Nothing to check</div>`;
 }
 
 // ---------- report: a chat that didn't go how I wanted, sent to idle-code as a ticket ----------
@@ -841,9 +840,9 @@ document.addEventListener("click", async (e) => {
     document.querySelectorAll(".me-wrap.show").forEach((x) => x.classList.remove("show"));
     return w.classList.toggle("show", !was);
   }
-  if (el("#review-btn")) { $("#review").hidden = false; return loadReview(); }
+  if (el("#review-btn")) { const r = $("#review"); r.dataset.project = where().slug; r.hidden = false; return loadReview(); }
   // Done: close the list; ticked and backend work moves to main and is released in the background.
-  if (el("#review-done") || e.target.id === "review") { $("#review").hidden = true; post("/api/review/done").catch(() => {}); return loadBoard(); }
+  if (el("#review-done") || e.target.id === "review") { $("#review").hidden = true; post(`/api/review/done/${encodeURIComponent($("#review").dataset.project)}`).catch(() => {}); return loadBoard(); }
   const pt = el(".point");
   if (pt && el(".tick")) { await post(`/api/review/${pt.dataset.id}/tick`); return loadReview(); }
   if (pt && el(".no")) { const f = $("form", pt); f.hidden = false; $("input", f).focus(); return; }

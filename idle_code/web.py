@@ -243,21 +243,17 @@ def create_app(engine: Engine) -> FastAPI:
         engine.close(tid)
         return {"ok": True}
 
-    @app.get("/api/review")
-    def review():
-        items = engine.review_items()
-        order = db.project_order()
-        out = {}
-        for t in sorted(items, key=lambda t: (order.index(t["project"]) if t["project"] in order else 99, t["id"])):
-            out.setdefault(t["project"], []).append(
-                {"id": t["id"], "title": t["title"], "point": t["review_point"], "summary": t["summary"]})
-        ready = {}
-        for slug in cfg.projects:
-            done = {t["id"] for t in db.threads("project = ? AND state IN ('waiting', 'done') AND "
-                                                "(review_state = 'passed' OR review_point IS NULL)", (slug,))}
-            ready[slug] = len({c["thread_id"] for c in db.commits("project = ? AND on_main = 0", (slug,))
-                               if c["thread_id"] in done})
-        return {"projects": out, "ready_for_main": ready}
+    @app.get("/api/review/{project}")
+    def review(project: str):
+        """The review list is per project: the tab I'm on (SPEC.md §8)."""
+        check_project(project)
+        items = [{"id": t["id"], "title": t["title"], "point": t["review_point"], "summary": t["summary"]}
+                 for t in sorted(engine.review_items(), key=lambda t: t["id"]) if t["project"] == project]
+        done = {t["id"] for t in db.threads("project = ? AND state IN ('waiting', 'done') AND "
+                                            "(review_state = 'passed' OR review_point IS NULL)", (project,))}
+        ready = len({c["thread_id"] for c in db.commits("project = ? AND on_main = 0", (project,))
+                     if c["thread_id"] in done})
+        return {"project": project, "points": items, "ready_for_main": ready}
 
     @app.post("/api/review/{tid}/tick")
     def tick(tid: int):
@@ -273,10 +269,11 @@ def create_app(engine: Engine) -> FastAPI:
         engine.review_comment(tid, body.text.strip())
         return {"ok": True}
 
-    @app.post("/api/review/done")
-    def review_done():
-        """Closing the review list: move ready work to main and release, for every project, in the background."""
-        engine.finish_review_all()
+    @app.post("/api/review/done/{project}")
+    def review_done(project: str):
+        """Closing a project's review list: move its ready work to main and release, in the background."""
+        check_project(project)
+        engine.finish_review_bg(project)
         return {"ok": True}
 
     @app.post("/api/review/finish/{project}")

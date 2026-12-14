@@ -252,6 +252,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .sheet-title { font-family: var(--serif); font-size: 20px; font-weight: 600; }
 .meta { color: var(--dim); font-size: 13px; }
 .review-list { flex: 1; overflow-y: auto; padding: 8px 20px 20px; display: flex; flex-direction: column; gap: 18px; }
+.review-what { color: var(--dim); font-weight: 400; }
 .review-list h3 { margin: 12px 0 2px; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--dim); }
 .point { display: flex; flex-direction: column; gap: 8px; padding: 12px 0; border-bottom: 1px solid var(--line); }
 .point:last-child { border-bottom: 0; }

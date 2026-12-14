@@ -732,15 +732,15 @@ class Engine:
         db.update_thread(thread_id, review_state=None, state="triage", mode="build")   # checked once, like any ticket
         self.chat_wake.set()
 
-    def finish_review_all(self) -> None:
+    def finish_review_bg(self, project: str) -> None:
+        """Done on a project's review list: its approved work goes to main in the background."""
         def go():
-            for slug in self.cfg.projects:
-                try:
-                    res = self.finish_review(slug)
-                    if res["moved"]:
-                        log.info("%s: moved %s to main. %s", slug, res["moved"], res["release"][-500:])
-                except Exception:
-                    log.exception("moving %s to main failed", slug)
+            try:
+                res = self.finish_review(project)
+                if res["moved"]:
+                    log.info("%s: moved %s to main. %s", project, res["moved"], res["release"][-500:])
+            except Exception:
+                log.exception("moving %s to main failed", project)
         threading.Thread(target=go, daemon=True, name="to-main").start()
 
     def finish_review(self, project: str) -> dict:

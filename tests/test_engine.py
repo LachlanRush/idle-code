@@ -898,3 +898,31 @@ def test_new_ticket_sorted_into_queue_joins_the_end(setup):
     db.place(first, None, tid)
     keys = sorted(db.threads("state = 'queued'"), key=db.sort_key)
     assert [t["id"] for t in keys] == [first, tid]
+
+
+def test_review_is_per_project(setup, monkeypatch):
+    """The review list, its count and Done are the open tab's project only (#49)."""
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    e, repo, origin, script = setup
+    other = config.Project(slug="other", short="ot", path=repo, network="none", deploy=[{"run": "true"}], check="true")
+    e.cfg.projects["other"] = other
+    db.init(["demo", "other"])
+    mine = db.new_thread("demo", "done", "Mine")
+    db.update_thread(mine, review_state="open", review_point="Blue button")
+    theirs = db.new_thread("other", "done", "Theirs")
+    db.update_thread(theirs, review_state="open", review_point="Red button")
+    c = TestClient(web.create_app(e))
+    assert [p["point"] for p in c.get("/api/review/demo").json()["points"]] == ["Blue button"]
+    assert [p["point"] for p in c.get("/api/review/other").json()["points"]] == ["Red button"]
+    assert c.get("/api/review/nope").status_code == 404
+    assert {p["slug"]: p["review"] for p in c.get("/api/board").json()["projects"]} == {"demo": 1, "other": 1}
+    done = []
+    monkeypatch.setattr(e, "finish_review", lambda slug: done.append(slug) or {"moved": [], "release": ""})
+    assert c.post("/api/review/done/demo").status_code == 200
+    import time
+    for _ in range(50):
+        if done:
+            break
+        time.sleep(0.02)
+    assert done == ["demo"]

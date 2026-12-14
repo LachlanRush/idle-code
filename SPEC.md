@@ -147,12 +147,13 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
 
 ## 8. Review session
 
-Whenever I like, I open the review list: open review points, grouped by project, one line each.
+Whenever I like, I open the review list from a project's tab: that project's open review points, one line each.
+Review is per project: its count, list and Done are the open tab's only.
 
 - **Tick** a point: it passed.
 - **Comment** on a point: it goes back into the same thread as a new message, and the thread is queued again. When the fix
   is done, the point returns, marked as another attempt.
-- **Done** closes the list. In the background, idle-code then copies (`git cherry-pick`) onto `main`, in the order they were made on `dev`, every
+- **Done** closes the list. In the background, idle-code then copies (for that project only) (`git cherry-pick`) onto `main`, in the order they were made on `dev`, every
   thread's commits where:
   - its review point is ticked, or it never had one; and
   - every commit applies cleanly.
@@ -301,7 +302,7 @@ The idle-code page is reachable only over Tailscale.
 Three panes, like a chat app. The address says what's open (`#/project/id`), so the phone's back button works.
 
 - Top bar: a tab per project, in my priority order (‹ › moves the current one), ＋
-  (add a project), and Review (greyed out when there's nothing to check). No usage line, no keyboard hints, no header
+  (add a project), and Review for the open tab's project (greyed out when it has nothing to check). No usage line, no keyboard hints, no header
   over the chat. No numbers on tabs; each has one dot: blue if a ticket has something I haven't read, else glowing
   orange if one is being checked, answered or built, else white if Open isn't empty.
 - **＋ Add a project**: one box, "Name or GitHub link". The form grows to fit what's typed:
