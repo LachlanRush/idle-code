@@ -66,7 +66,7 @@ Open, Build button → Queued
   - **Plan**: like a chat. Each message is answered straight away, any time of day, by Claude in plan mode with the
     project read-only. For questions, research and plan-only tickets.
   - **Build**: sending (➤ or Enter) sends it to be built tonight; ⚡ on a waiting card (or Run now
-    under the message box) runs it now. Tapping Ctrl on its own in the message box switches Plan / Build. A message is optional: what was planned is enough. Sent while a Plan answer is still
+    under the message box) runs it now. Tab in the message box switches Plan / Build. A message is optional: what was planned is enough. Sent while a Plan answer is still
     coming (Thinking), it drops that answer (killing its run, with a note) and goes to be built, given what the
     answer was given too; the send button is Build then, not Stop.
 - **Open**: Claude has answered, or a build needs my decision. It stays until I send it to be built, or close it
@@ -358,8 +358,8 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
   back: the build goes with the recommendation. It moves to Queued straight away, being checked; if such a choice
   is still open, it bounces back to Open in Plan, asking it. Plan chats work the same way: Claude looks things up and
   makes routine choices itself (saying what it chose), and asks only about those. A queued ticket
-  isn't checked again. (A new ticket is checked in Open instead, since most become chats.) **Enter** (or Ctrl+Enter) sends (Build: tonight),
-  **Shift+Enter** = new line, a **Ctrl** tap on its own switches Plan / Build. On a phone (touch screen) Enter is a new line in every text box (message, edit, report):
+  isn't checked again. (A new ticket is checked in Open instead, since most become chats.) **Enter** sends (Build: tonight), Ctrl+Enter does nothing,
+  **Shift+Enter** = new line, **Tab** switches Plan / Build. On a phone (touch screen) Enter is a new line in every text box (message, edit, report):
   sending is the button.
 - **Queued** (right): tickets waiting to build or running, in the same look as Open, with ⚡ (run now;
   gone once it will run now) and ✕ (throw away). Selected, its chat stays usable: a line above the message box says

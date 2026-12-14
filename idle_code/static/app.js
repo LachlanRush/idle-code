@@ -1,12 +1,12 @@
 // idle code: three panes. Open tickets (Claude is waiting on me) on the left, the selected chat in the middle,
 // Queued tickets (being checked, waiting to build, or running) on the right. A new ticket sits in Open while it's checked. The address says what's open: #/project[/id|/new].
 // Sending: Enter sends (Build: for tonight; Run now on it after), Shift+Enter = new line.
-// Ctrl on its own (pressed and let go, no other key or click) switches Plan/Build.
+// Tab in the message box switches Plan/Build. Ctrl+Enter does nothing.
 // On a phone (touch screen) Enter is a new line: sending is the button.
 const $ = (s, el = document) => el.querySelector(s);
 const touchScreen = matchMedia("(pointer: coarse)");
-// Enter sends in a text box: not Shift+Enter (a new line), not mid-composition, and on a phone only with Ctrl.
-const enterSends = (e) => e.key === "Enter" && !e.shiftKey && !e.isComposing && (!touchScreen.matches || e.ctrlKey || e.metaKey);
+// Enter sends in a text box: not Shift+Enter (a new line), not Ctrl+Enter (nothing), not mid-composition, not on a phone.
+const enterSends = (e) => e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.isComposing && !touchScreen.matches;
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const icon = (d, box = 20) => `<svg viewBox="0 0 ${box} ${box}"><path d="${d}"/></svg>`;
 const I = {
@@ -798,24 +798,20 @@ document.addEventListener("keydown", (e) => {
 // ---------- events ----------
 document.addEventListener("keydown", (e) => {
   const ta = e.target;
-  if (ta.tagName !== "TEXTAREA" || !ta.closest("#dock") || !enterSends(e)) return;
+  if (ta.tagName !== "TEXTAREA" || !ta.closest("#dock") || e.isComposing) return;
+  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) return e.preventDefault();      // Ctrl+Enter: nothing
+  // Tab: the Plan/Build switch, where there is one (focus stays in the box), if the other side can be picked.
+  const seg = $(".seg", ta.closest("form"));
+  if (e.key === "Tab" && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey && seg && !seg.hidden) {
+    e.preventDefault();
+    const other = $("[data-mode]:not(.on)", seg);
+    if (other && !other.disabled) { other.click(); ta.focus(); }
+    return;
+  }
+  if (!enterSends(e)) return;
   e.preventDefault();
   send(false);
 });
-// A Ctrl tap in the message box: the Plan/Build switch, where there is one and the other side can be picked.
-// Ctrl with anything else (Ctrl+C, Ctrl+click, Ctrl+scroll…) doesn't count.
-let ctrlTap = false;
-document.addEventListener("keydown", (e) => {
-  ctrlTap = e.key === "Control" && !e.repeat && !e.shiftKey && !e.altKey && !e.metaKey && !!e.target.closest?.("#dock textarea");
-}, true);
-document.addEventListener("keyup", (e) => {
-  if (e.key !== "Control" || !ctrlTap) return;
-  ctrlTap = false;
-  const ta = e.target.closest?.("#dock textarea"), seg = ta && $(".seg", ta.closest("form"));
-  const other = seg && !seg.hidden && $("[data-mode]:not(.on)", seg);
-  if (other && !other.disabled) { other.click(); ta.focus(); }
-}, true);
-["mousedown", "wheel", "blur"].forEach((ev) => addEventListener(ev, () => { ctrlTap = false; }, true));
 document.addEventListener("input", (e) => {
   const ta = e.target;
   if (ta.tagName !== "TEXTAREA" || !ta.closest("#dock")) return;
