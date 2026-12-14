@@ -975,3 +975,51 @@ def test_idle_code_itself_is_always_first(setup, monkeypatch):
     demo_t, ic_t = db.new_thread("demo", state="queued", title="D"), db.new_thread("idle-code", state="queued", title="I")
     monkeypatch.setattr(budget, "in_night", lambda cfg: True)
     assert e.next_build()["id"] == ic_t and demo_t < ic_t           # older, but idle-code goes first
+
+
+def test_checks_and_plan_answers_run_alongside_each_other(setup, monkeypatch):
+    """A Plan answer still going doesn't hold up sorting, a check or another Plan answer; each thread has only one
+    run at a time."""
+    import threading
+    e, repo, origin, script = setup
+    release, started, lock = threading.Event(), [], threading.Lock()
+
+    def fake_run(cfg, p, *, kind, prompt, **kw):
+        with lock:
+            started.append(kind)
+        if kind == "ask" and "slow" in prompt:
+            release.wait(5)
+        data = ({"reply": "answer"} if kind == "ask" else {"kind": "build"} if "under way" in prompt
+                else {"kind": "ask", "title": "Q"})
+        return claude.Result(ok=True, text="done", data=data, session_id="s1")
+
+    monkeypatch.setattr(claude, "run", fake_run)
+    slow = db.new_thread("demo", state="discussing", title="Slow")
+    db.update_thread(slow, mode="ask")
+    db.add_message(slow, "me", "a slow question")
+    e.chat_dispatch()
+    for _ in range(100):
+        if started == ["ask"]:
+            break
+        e.chat_wake.wait(0.02)
+    assert started == ["ask"] and slow in e.chatting
+
+    checked = db.new_thread("demo", state="triage", title="Under way")      # Build pressed on a chat: checked
+    db.add_message(checked, "me", "build it")
+    new = e.new_ticket("demo", "another question")                          # sorted, then answered
+    e.add_message(slow, "and another thing")                                # waits for its own answer to finish
+    for _ in range(200):
+        e.chat_dispatch()
+        if db.thread(checked)["state"] == "queued" and db.thread(new)["state"] == "waiting":
+            break
+        e.chat_wake.wait(0.02); e.chat_wake.clear()
+    assert db.thread(checked)["state"] == "queued" and db.thread(new)["state"] == "waiting"
+    assert started.count("ask") == 2 and db.thread(slow)["state"] == "discussing"   # slow's own reply not yet
+
+    release.set()
+    for _ in range(200):
+        e.chat_dispatch()
+        if db.thread(slow)["state"] == "waiting" and not e.chatting:
+            break
+        e.chat_wake.wait(0.02); e.chat_wake.clear()
+    assert db.thread(slow)["state"] == "waiting" and started.count("ask") == 3 and e.status["chat"] == "idle"

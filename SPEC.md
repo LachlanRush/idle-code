@@ -113,8 +113,9 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
 - One reply per run: as short as possible, as long as it needs to be. Facts only, no headings or padding, ending with
   anything Claude needs from me.
 - Ask-mode runs use Claude's plan mode, with the project mounted read-only as well. They don't wait for the usage
-  check or for a build to finish; they run alongside. Their replies are about 100–150 words, longer only when really
-  needed; a plan in one is the approach and the decisions for me, with the detail left in Claude's plan file.
+  check or for a build to finish; they run alongside. Sorting, checks (Build on a chat) and Plan answers each start
+  straight away, alongside each other too: only one at a time per thread. Their replies are about 100–150 words,
+  longer only when really needed; a plan in one is the approach and the decisions for me, with the detail left in Claude's plan file.
 - A reply in a thread resumes the same Claude session, in either mode. A Plan answer carries it on in a copy
   (`--fork-session`), adopted only when the answer finishes, so the session from before each answer stays as it was.
 - **Stop** (the send button, while it's Thinking, Checking or Running and the box is empty) kills the run's container.
@@ -128,7 +129,7 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
 
 ## 7. Runs
 
-- One run at a time, for every project together.
+- One build at a time, for every project together (sorting, checks and Plan answers run alongside, §6).
 - **Picking the next one:** a build cut off by the 5-hour limit resumes first. Otherwise the first queued thread (in the order
   shown in Queued, which I can drag) of the highest-priority project that has one goes next (idle-code itself always first).
 - **When runs happen:** in the night window (22:00–08:00, adjustable), or straight away for a thread sent as **now**.

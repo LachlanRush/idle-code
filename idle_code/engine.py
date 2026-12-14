@@ -94,6 +94,8 @@ class Engine:
         self.run_lock = threading.Lock()      # for running and stopped
         self.edits: dict[int, int] = {}       # thread id → how many times a message in it was edited (this process)
         self.edit_lock = threading.Lock()     # an edit and the end of a Plan answer don't overlap
+        self.chatting: dict[int, str] = {}    # thread id → what's being done for it: sorting, a check, a Plan answer
+        self.chat_lock = threading.Lock()     # for chatting
 
     # --- lifecycle --------------------------------------------------------------------------------------------------
 
@@ -126,7 +128,7 @@ class Engine:
     def start(self) -> None:
         self.recover()
         self.report_rollback()
-        for name, step, wake, idle_s in (("chat", self.chat_step, self.chat_wake, 30),
+        for name, step, wake, idle_s in (("chat", self.chat_dispatch, self.chat_wake, 30),
                                          ("build", self.build_step, self.build_wake, 60),
                                          ("feedback", self.feedback_step, self.feedback_wake, 120)):
             threading.Thread(target=self._loop, args=(name, step, wake, idle_s), daemon=True, name=name).start()
@@ -165,7 +167,7 @@ class Engine:
             for w in (self.chat_wake, self.build_wake, self.feedback_wake):
                 w.set()
             self.status["build"] = "restarting onto a new version when the current run finishes"
-            while self.busy or self.lock.locked():
+            while self.busy or self.chatting or self.lock.locked():
                 time.sleep(1)
             RESTART_FLAG.unlink(missing_ok=True)
             log.info("restarting onto the new version")
@@ -211,24 +213,69 @@ class Engine:
 
     # --- sorting new tickets ------------------------------------------------------------------------------------------
 
-    def chat_step(self) -> bool:
+    def _next_chat(self, skip=()) -> tuple | None:
+        """The next sorting, check or Plan answer that's due: (what does it, its thread)."""
         if time.time() < self.chat_paused_until:
+            return None
+        for state, fn in (("triage", self.triage), ("discussing", self.discuss)):
+            for t in db.threads(f"state = '{state}'"):
+                if (t["id"] not in skip and t["project"] in self.cfg.projects
+                        and self.backoff.get(t["id"], 0) <= time.time()):
+                    return fn, t
+        return None
+
+    def chat_step(self) -> bool:
+        """One sorting, check or Plan answer, run here and now (the loop starts each on a thread of its own)."""
+        nxt = self._next_chat()
+        if not nxt:
+            self._chat_status()
             return False
-        for t in db.threads("state = 'triage'"):
-            if t["project"] in self.cfg.projects and self.backoff.get(t["id"], 0) <= time.time():
-                self.triage(t)
-                return True
-        for t in db.threads("state = 'discussing'"):
-            if t["project"] in self.cfg.projects and self.backoff.get(t["id"], 0) <= time.time():
-                self.discuss(t)
-                return True
-        self.status["chat"] = "idle"
-        return False
+        self._chat(*nxt, catch=False)
+        return True
+
+    def chat_dispatch(self) -> bool:
+        """Every sorting, check and Plan answer that's due starts straight away on a thread of its own: they run
+        alongside each other and alongside builds. One at a time per thread; the next waits for it to finish."""
+        while not self.stopping:
+            with self.chat_lock:
+                nxt = self._next_chat(skip=set(self.chatting))
+                if not nxt:
+                    break
+                self.chatting[nxt[1]["id"]] = "starting"
+            threading.Thread(target=self._chat, args=nxt, daemon=True, name=f"chat-{nxt[1]['id']}").start()
+        self._chat_status()
+        return False                              # wait for a wake: a new message, or a run that's finished
+
+    def _chat(self, fn, t: dict, catch: bool = True) -> None:
+        try:
+            fn(t)
+        except Exception:
+            if not catch:
+                raise
+            log.exception("chat run failed for #%s", t["id"])
+            self.backoff[t["id"]] = time.time() + 600
+        finally:
+            with self.chat_lock:
+                self.chatting.pop(t["id"], None)
+            self._chat_status()
+            self.chat_wake.set()
+
+    def _chat_doing(self, tid: int, what: str) -> None:
+        with self.chat_lock:
+            self.chatting[tid] = what
+        self._chat_status()
+
+    def _chat_status(self) -> None:
+        with self.chat_lock:
+            doing = [w for w in self.chatting.values() if w != "starting"]
+        paused = (f"paused by the usage limit until {fmt_time(self.chat_paused_until)}"
+                  if time.time() < self.chat_paused_until else "")
+        self.status["chat"] = ", ".join(doing + ([paused] if paused else [])) or "idle"
 
     def discuss(self, t: dict) -> None:
         """Ask mode: answer straight away, read-only, any time of day (SPEC.md §6)."""
         p = self.project(t["project"])
-        self.status["chat"] = f"answering #{t['id']}"
+        self._chat_doing(t["id"], f"answering #{t['id']}")
         msgs = db.unseen_messages(t["id"]) if t["session_id"] else db.messages(t["id"])
         # The session may be a build's: say plainly that this is Plan, so it answers instead of trying to build.
         prompt = (f"Thread #{t['id']}: {t['title']}\n\n" if not t["session_id"] else PLAN_NOW) + fmt_messages(msgs)
@@ -269,7 +316,7 @@ class Engine:
         """Title it, and note any earlier threads it's about (context for its first run). It's always a thread of its
         own: sorting never moves it into another one or changes another thread. Then it's answered, or queued."""
         p = self.project(t["project"])
-        self.status["chat"] = f"sorting #{t['id']}"
+        self._chat_doing(t["id"], f"sorting #{t['id']}")
         if t["title"]:                            # not a new ticket: one under way, submitted for build
             return self.ready_check(t)
         msgs = db.unseen_messages(t["id"])
@@ -314,7 +361,7 @@ class Engine:
         is there enough to build it without asking me anything? Yes: queued, and not checked again before it runs.
         No: back to Open in Plan, with what it needs from me."""
         p = self.project(t["project"])
-        self.status["chat"] = f"checking #{t['id']}"
+        self._chat_doing(t["id"], f"checking #{t['id']}")
         prompt = (f"A ticket that's under way, which has just been submitted for build: #{t['id']} {t['title']}\n\n"
                   "The conversation so far:\n\n" + fmt_messages(db.messages(t["id"])))
         model = self.cfg.models["triage"]
@@ -341,7 +388,7 @@ class Engine:
     def _chat_failed(self, t: dict, r: claude.Result) -> None:
         if r.limit_hit:
             self.chat_paused_until = self._limit_pause(r)
-            self.status["chat"] = f"paused by the usage limit until {fmt_time(self.chat_paused_until)}"
+            self._chat_status()
         else:
             self.backoff[t["id"]] = time.time() + 600
             log.warning("chat run failed for #%s: %s", t["id"], r.error[:300])
