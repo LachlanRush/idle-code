@@ -63,6 +63,9 @@ deploy = [
 check = "sleep 15; uv run music-hunter pi code | grep -q {sha}"
 # The app's feedback box: its notes become tickets. Polled from this PC; the token is read from the project's .env here.
 feedback = { url = "http://100.90.89.29:8765/api/admin/feedback", token = "WORKER_TOKEN" }
+# The dev app, reachable from my phone: Review's Open link goes to the changed page there. Left out: the feedback box's
+# address (as here), or for idle-code itself its own page on the Tailscale address.
+preview = "http://100.90.89.29:8765"
 # After a review session moved approved work to main (main checked out in a temporary worktree, which is the cwd).
 release = "{idle}/projects/music-hunter/release.sh"
 

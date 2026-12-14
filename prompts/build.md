@@ -36,7 +36,8 @@ A final message ending in this JSON block, and nothing after it:
  "reply": "<all I'll read: what you changed, the answer, or the decision you need from me>",
  "finished": true,
  "then": "close",
- "review_point": "<one short line I can check by hand on my phone, or null>"}
+ "review_point": "<one short line I can check by hand on my phone, or null>",
+ "review_page": {"path": "<where it is in the dev app, e.g. /settings>", "text": "<a few words shown next to it>"}}
 ```
 
 - **ask**: shown above your summary on my board. It sums up my latest request in this thread (not the first one), so I
@@ -50,3 +51,8 @@ A final message ending in this JSON block, and nothing after it:
 - **review_point**: give one for every change I can see or hear in the app (layout, wording, behaviour of controls,
   audio, timing), even if you've checked it with screenshots: I want to try those myself. None for backend changes
   you've tested, or for answers.
+- **review_page**: only with a review point, and only when "About this project" gives a dev app address; otherwise
+  null. Review's Open button goes to that address + path, scrolled to the text. path: the URL path (and `#…` route,
+  if the app uses them) of the page or screen with the change. text: a few words visible on that page, exactly as
+  shown, right at the change (a heading, label or button), so the browser can scroll to it and highlight it. Leave
+  text out if nothing visible is unique enough.

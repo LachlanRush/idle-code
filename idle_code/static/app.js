@@ -21,6 +21,7 @@ const I = {
   check: icon("M4.5 10.5l3.5 3.5 7.5-8"),
   file: icon("M11 3H6.5A1.5 1.5 0 005 4.5v11A1.5 1.5 0 006.5 17h7a1.5 1.5 0 001.5-1.5V7zM11 3v4h4"),
   moon: icon("M16 12.3A6.5 6.5 0 017.7 4 6.5 6.5 0 1016 12.3z"),
+  open: icon("M11.5 4.5h4v4M15.5 4.5L9 11M13.5 11.5v3a1 1 0 01-1 1h-7a1 1 0 01-1-1v-7a1 1 0 011-1h3"),
   pencil: icon("M12.5 4.5l3 3M4 16l.8-3.6 8.9-8.9a1.4 1.4 0 012 0l.8.8a1.4 1.4 0 010 2l-8.9 8.9z"),
   stop: `<svg viewBox="0 0 20 20"><rect x="5.5" y="5.5" width="9" height="9" rx="1.8" fill="currentColor" stroke="none"/></svg>`,
 };
@@ -505,7 +506,7 @@ async function loadReview() {
   $("#review-what").textContent = slug;
   $("#r-list").innerHTML = d.points.length ? "<div>" + d.points.map((p) => `<div class="point" data-id="${p.id}">
       <div class="line"><div class="text">${esc(p.point)}<div class="sub">${esc(p.title)}</div></div>
-        <button class="tick" title="Works">${I.check}</button><button class="no" title="Not right">${I.x}</button></div>
+        ${p.url ? `<a class="open" href="${esc(p.url)}" target="_blank" rel="noopener" title="Open where it changed">${I.open}</a>` : ""}<button class="tick" title="Works">${I.check}</button><button class="no" title="Not right">${I.x}</button></div>
       <form hidden><input type="text" placeholder="What isn't right?"><button class="btn primary">Send</button></form></div>`).join("") + "</div>"
     : `<div class="empty">Nothing to check</div>`;
 }

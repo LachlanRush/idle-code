@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS threads (
   summary TEXT,                     -- Claude's last one-line summary
   review_point TEXT,
   review_state TEXT,                -- NULL | open | passed
+  review_page TEXT,                 -- where to check it in the dev app: JSON {path, text}; '' = none; NULL = not looked for
   resume INTEGER NOT NULL DEFAULT 0,-- a build was cut off (time or 5-hour limit): finish it first
   stashed INTEGER NOT NULL DEFAULT 0,
   asked_by TEXT,                    -- unused (from before questions and builds were one kind of run)
@@ -113,6 +114,8 @@ def init(projects: list[str]) -> None:
             c.execute("ALTER TABLE threads ADD COLUMN merged_into INTEGER")
         if "related" not in cols:
             c.execute("ALTER TABLE threads ADD COLUMN related TEXT")
+        if "review_page" not in cols:
+            c.execute("ALTER TABLE threads ADD COLUMN review_page TEXT")
         if "position" not in cols:
             c.execute("ALTER TABLE threads ADD COLUMN position REAL")
         if "read_upto" not in cols:

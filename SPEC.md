@@ -155,6 +155,10 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
 Whenever I like, I open the review list from a project's tab: that project's open review points, one line each.
 Review is per project: its count, list and Done are the open tab's only.
 
+- **Open** (↗, when the project has a dev app I can reach): the dev app at the page with the change, scrolled to it
+  and highlighted (a text fragment, `#:~:text=`). The build gives the page with its review point (`review_page`); for
+  points without one (from before, or a build that gave none) a short read-only run finds it. The address is the
+  project's `preview` setting, else its feedback box's address, or for idle-code itself its own page on Tailscale.
 - **Tick** a point: it passed.
 - **Comment** on a point: it goes back into the same thread as a new message, and the thread is queued again. When the fix
   is done, the point returns, marked as another attempt.

@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import budget, db, projects_admin
-from .engine import VERSION, Engine, attachments_dir, editable
+from .engine import VERSION, Engine, attachments_dir, editable, review_url
 
 STATIC = Path(__file__).parent / "static"
 
@@ -247,7 +247,8 @@ def create_app(engine: Engine) -> FastAPI:
     def review(project: str):
         """The review list is per project: the tab I'm on (SPEC.md §8)."""
         check_project(project)
-        items = [{"id": t["id"], "title": t["title"], "point": t["review_point"], "summary": t["summary"]}
+        items = [{"id": t["id"], "title": t["title"], "point": t["review_point"], "summary": t["summary"],
+                  "url": review_url(cfg, t)}
                  for t in sorted(engine.review_items(), key=lambda t: t["id"]) if t["project"] == project]
         done = {t["id"] for t in db.threads("project = ? AND state IN ('waiting', 'done') AND "
                                             "(review_state = 'passed' OR review_point IS NULL)", (project,))}

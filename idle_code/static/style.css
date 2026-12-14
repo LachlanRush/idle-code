@@ -262,8 +262,9 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .point:last-child { border-bottom: 0; }
 .point .line { display: flex; gap: 10px; align-items: flex-start; }
 .point .text { flex: 1; } .point .sub { color: var(--dim); font-size: 12.5px; margin-top: 2px; }
-.point .tick, .point .no { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; border: 1px solid var(--line-2); }
+.point .tick, .point .no, .point .open { width: 32px; height: 32px; display: grid; place-items: center; border-radius: 9px; border: 1px solid var(--line-2); }
 .point .tick:hover { background: color-mix(in srgb, var(--ok) 20%, transparent); color: var(--ok); }
+.point .open { color: inherit; flex: none; } .point .open:hover { background: var(--line); }
 .point .no:hover { background: var(--accent-soft); color: var(--accent-2); }
 .point form { display: flex; gap: 8px; } .point form[hidden] { display: none; }
 .point input { flex: 1; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line-2);

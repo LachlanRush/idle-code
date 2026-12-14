@@ -5,6 +5,7 @@ import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import urlsplit
 
 REPO = Path(__file__).resolve().parent.parent
 HOME_DIR = Path(os.environ.get("IDLE_CODE_HOME", "~/.config/idle-code")).expanduser()
@@ -28,6 +29,7 @@ class Project:
     release: str = ""
     feedback: dict = field(default_factory=dict)   # the app's feedback box: {url, token = key in the project's .env}
     push: bool = True                              # push dev (and main in a review session) to origin
+    preview: str = ""                              # the dev app's address, reachable from my phone (Review's Open link)
 
     @property
     def env_file(self) -> Path:
@@ -54,6 +56,17 @@ class Config:
     @property
     def token_file(self) -> Path:
         return HOME_DIR / "claude-token"
+
+    def preview_url(self, p: Project) -> str:
+        """Where the project's dev app is, for Review's Open link: its preview setting; else idle-code's own page on
+        this PC's Tailscale address (for idle-code itself), or the origin of its feedback box (the app on the Pi)."""
+        if p.preview:
+            return p.preview.rstrip("/")
+        if p.slug == self.reports:
+            host = next((h for h in self.hosts if h not in ("127.0.0.1", "localhost", "0.0.0.0")), None)
+            return f"http://{host}:{self.port}" if host else ""
+        url = urlsplit(p.feedback.get("url") or "")
+        return f"{url.scheme}://{url.netloc}" if url.scheme and url.netloc else ""
 
 
 def load(path: Path | None = None) -> Config:
