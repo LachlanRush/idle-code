@@ -246,7 +246,7 @@ class Engine:
                  + (f" — asked: {r['ask']}" if r["ask"] else "") + (f" — {r['summary']}" if r["summary"] else "")
                  + (f" (review point: {r['review_point']})" if r["review_point"] else "") for r in recent[-20:]]
         none = "(none: it's a report, which always starts a thread of its own)" if is_report else "(none)"
-        sent = (" I sent it with Build now (Ctrl+Enter): I want it built." if t["now"] else "")
+        sent = (" I sent it with Build now: I want it built." if t["now"] else "")
         prompt = ("The new ticket:" + sent + "\n\n" + fmt_messages(msgs) + "\n\nRecent threads in this project:\n"
                   + ("\n".join(lines) or none))
         model = self.cfg.models["triage"]
@@ -500,7 +500,7 @@ class Engine:
     def add_message(self, thread_id: int, text: str, context: dict | None = None,
                     attachments: list[tuple[str, bytes]] | None = None, now: bool = False,
                     keep_ask: bool = False) -> None:
-        """Ask mode: answered straight away. Build mode: Enter sends for tonight, Ctrl+Enter for now."""
+        """Ask mode: answered straight away. Build mode: for tonight, or now if asked (Run now)."""
         t = db.thread(thread_id)
         mid = db.add_message(thread_id, "me", text, context)
         if attachments:

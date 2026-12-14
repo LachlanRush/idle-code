@@ -1,6 +1,6 @@
 // idle code: three panes. Open tickets (Claude is waiting on me) on the left, the selected chat in the middle,
 // Queued tickets (being checked, waiting to build, or running) on the right. A new ticket sits in Open while it's checked. The address says what's open: #/project[/id|/new].
-// Sending: Enter sends (Build: for tonight), Ctrl+Enter = now, Shift+Enter = new line.
+// Sending: Enter sends (Build: for tonight; Run now on it after), Ctrl+Enter switches Plan/Build, Shift+Enter = new line.
 const $ = (s, el = document) => el.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const icon = (d, box = 20) => `<svg viewBox="0 0 ${box} ${box}"><path d="${d}"/></svg>`;
@@ -218,7 +218,7 @@ function syncDock(t) {
   $("textarea", form).placeholder = t ? "Reply…" : "Describe a ticket…";
   const send = $(".send", form);
   send.disabled = !text && (!t || sorting || (mode === "ask" && !waiting) || (mode === "build" && waiting));
-  send.title = mode === "ask" && waiting ? "Back to Plan" : mode === "build" ? "Build (Ctrl: now)" : "Send";
+  send.title = mode === "ask" && waiting ? "Back to Plan" : mode === "build" ? "Build" : "Send";
   const status = $(".dock-status", dock);
   status.innerHTML = t && notices[t.id] ? notices[t.id] : !waiting ? "" : t.state === "building" ? `<span class="spark">✳</span>Working on it`
     : t.now ? `${I.bolt}Runs next`
@@ -363,7 +363,10 @@ document.addEventListener("keydown", (e) => {
   const ta = e.target;
   if (ta.tagName !== "TEXTAREA" || !ta.closest("#dock") || e.key !== "Enter" || e.shiftKey || e.isComposing) return;
   e.preventDefault();
-  send(e.ctrlKey || e.metaKey);
+  if (!(e.ctrlKey || e.metaKey)) return send(false);
+  // Ctrl+Enter: the Plan/Build switch, where there is one and the other side can be picked.
+  const seg = $(".seg", ta.closest("form")), other = seg && !seg.hidden && $("[data-mode]:not(.on)", seg);
+  if (other && !other.disabled) other.click();
 });
 document.addEventListener("input", (e) => {
   const ta = e.target;
@@ -411,7 +414,7 @@ document.addEventListener("click", async (e) => {
     $("#dock textarea")?.focus();
     return post(`/api/threads/${id}/mode`, {mode});
   }
-  if (el(".send")) { e.preventDefault(); return send(e.ctrlKey || e.metaKey); }
+  if (el(".send")) { e.preventDefault(); return send(false); }
   if (el("#review-btn")) { $("#review").hidden = false; return loadReview(); }
   // Done: close the list; ticked and backend work moves to main and is released in the background.
   if (el("#review-done") || e.target.id === "review") { $("#review").hidden = true; post("/api/review/done").catch(() => {}); return loadBoard(); }
