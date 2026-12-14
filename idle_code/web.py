@@ -10,7 +10,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from . import budget, db, projects_admin
-from .engine import VERSION, Engine, attachments_dir
+from .engine import VERSION, Engine, attachments_dir, editable
 
 STATIC = Path(__file__).parent / "static"
 
@@ -78,9 +78,12 @@ def create_app(engine: Engine) -> FastAPI:
         for slug in order:
             pending, answered = [], []
             for t in [t for t in open_threads if t["project"] == slug]:
+                msgs = db.messages(t["id"])
+                can_edit = editable(t, msgs)
                 item = {**{k: t[k] for k in ("id", "title", "ask", "mode", "state", "now", "resume", "created_at", "updated_at")},
-                        "messages": [{k: m[k] for k in ("id", "author", "text", "details", "attachments", "created_at")}
-                                     for m in db.messages(t["id"])]}
+                        "running": t["id"] in engine.running,      # Stop works on it
+                        "messages": [{**{k: m[k] for k in ("id", "author", "text", "details", "attachments", "created_at")},
+                                      "editable": m["id"] in can_edit} for m in msgs]}
                 # A new ticket is read in Open (most become chats); one submitted for build is checked in Queued,
                 # and bounces back to Open if there isn't enough to go on.
                 is_open = t["state"] in ("waiting", "discussing") or (t["state"] == "triage" and not t["title"])
@@ -184,6 +187,28 @@ def create_app(engine: Engine) -> FastAPI:
             return {"id": engine.report(tid, body.text.strip()), "project": cfg.reports}
         except ValueError as e:
             raise HTTPException(409, str(e))
+
+    @app.post("/api/threads/{tid}/stop")
+    def stop(tid: int):
+        """Stop, while it's Thinking, Checking or Running."""
+        check_thread(tid)
+        try:
+            engine.stop(tid)
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+        return {"ok": True}
+
+    @app.post("/api/threads/{tid}/messages/{mid}/edit")
+    def edit(tid: int, mid: int, body: Comment):
+        """Edit one of my messages in Plan: what came after it goes, and the edited version is answered."""
+        check_thread(tid)
+        if not body.text.strip():
+            raise HTTPException(400, "Empty message")
+        try:
+            engine.edit_message(tid, mid, body.text.strip())
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+        return {"ok": True}
 
     @app.post("/api/threads/{tid}/close")
     def close(tid: int):

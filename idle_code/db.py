@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS messages (
   context TEXT,                     -- JSON (page, track… from a feedback box)
   attachments TEXT,                 -- JSON list of stored file names
   seen_by_claude INTEGER NOT NULL DEFAULT 0,
+  given_session TEXT,               -- the session the Plan answer to it carried on ('' = none): editing goes back to it
   created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS commits (
@@ -97,8 +98,10 @@ def connect():
 def init(projects: list[str]) -> None:
     with connect() as c:
         c.executescript(SCHEMA)
-        if "details" not in {r["name"] for r in c.execute("PRAGMA table_info(messages)")}:
-            c.execute("ALTER TABLE messages ADD COLUMN details TEXT")
+        mcols = {r["name"] for r in c.execute("PRAGMA table_info(messages)")}
+        for col in ("details", "given_session"):
+            if col not in mcols:
+                c.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT")
         cols = {r["name"] for r in c.execute("PRAGMA table_info(threads)")}
         if "ask" not in cols:
             c.execute("ALTER TABLE threads ADD COLUMN ask TEXT")
@@ -230,6 +233,21 @@ def mark_seen(thread_id: int, up_to: int | None = None) -> None:
     with connect() as c:
         c.execute("UPDATE messages SET seen_by_claude = 1 WHERE thread_id = ? AND id <= ?",
                   (thread_id, up_to if up_to is not None else 2**62))
+
+
+def given_to_plan(ids: list[int], session: str | None) -> None:
+    """A Plan answer was given these messages, carrying on (a copy of) `session`, which is left as it was."""
+    with connect() as c:
+        c.executemany("UPDATE messages SET seen_by_claude = 1, given_session = ? WHERE id = ?",
+                      [(session or "", i) for i in ids])
+
+
+def delete_messages_after(thread_id: int, mid: int) -> list[dict]:
+    """Editing a message: what came after it goes. Returns what was deleted."""
+    with connect() as c:
+        gone = [dict(r) for r in c.execute("SELECT * FROM messages WHERE thread_id = ? AND id > ?", (thread_id, mid))]
+        c.execute("DELETE FROM messages WHERE thread_id = ? AND id > ?", (thread_id, mid))
+        return gone
 
 
 # --- commits, runs, readings, projects, kv --------------------------------------------------------------------------

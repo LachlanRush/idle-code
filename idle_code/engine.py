@@ -43,6 +43,8 @@ BUILD_NOW = ("This is a build run now (not Plan): make the change, verify it, an
              "your instructions, with all four keys: ask, reply, finished, review_point.\n\n")
 PLAN_NOW = ("This is a Plan run now (not a build): answer or plan, read-only, and end with the Plan JSON block from "
             "your instructions (ask, reply). Don't apologise for not building: I switch to Build when I'm ready.\n\n")
+STOPPED_NOTE = ("I stopped your last build part-way. The work it had done is back in /work: carry on from it, taking "
+                "my new messages into account.\n\n")
 LOOK_OVER = ("This project has just been added to idle-code. Look it over and tell me: how to run it and test it, what "
              "it needs installed in its container (anything system-level goes in .idle/Dockerfile when we build), "
              "anything that needs tidying before you can work on it, and how it could be deployed. Don't change "
@@ -87,6 +89,11 @@ class Engine:
         self.stopping = False                 # restarting onto a new version: no new steps
         self.state_lock = threading.Lock()
         self.project_lock = threading.Lock()  # one project added at a time
+        self.running: dict[int, str] = {}     # thread id → the container of its run, while it can be stopped
+        self.stopped: set[int] = set()        # runs I've stopped (Stop on the page)
+        self.run_lock = threading.Lock()      # for running and stopped
+        self.edits: dict[int, int] = {}       # thread id → how many times a message in it was edited (this process)
+        self.edit_lock = threading.Lock()     # an edit and the end of a Plan answer don't overlap
 
     # --- lifecycle --------------------------------------------------------------------------------------------------
 
@@ -172,10 +179,24 @@ class Engine:
         before = db.last_reading()
         run_id = db.start_run(p.slug, kind, t["id"] if t else None, model, before, (t or {}).get("size"), "")
         logfile = DATA_DIR / "logs" / f"run-{run_id}.jsonl"
-        r: claude.Result = fn(logfile)
+        tid = t["id"] if t and (kind != "triage" or t["title"]) else None   # sorting a new ticket can't be stopped
+
+        def on_start(name: str) -> None:
+            if tid is not None:
+                with self.run_lock:
+                    self.running[tid] = name
+        try:
+            r: claude.Result = fn(logfile, on_start)
+        finally:
+            with self.run_lock:
+                self.running.pop(tid, None)
+                r_stopped = tid in self.stopped
+                self.stopped.discard(tid)
+        r.stopped = r_stopped and not r.ok
         if r.reading:
             db.add_reading(r.reading)
-        outcome = "ok" if r.ok else ("limit" if r.limit_hit else "timeout" if r.timed_out else "error")
+        outcome = "ok" if r.ok else ("stopped" if r.stopped else "limit" if r.limit_hit else
+                                     "timeout" if r.timed_out else "error")
         db.end_run(run_id, outcome, r.cost, r.turns, r.reading)
         with db.connect() as c:
             c.execute("UPDATE runs SET log = ? WHERE id = ?", (str(logfile), run_id))
@@ -216,24 +237,33 @@ class Engine:
         if p.notes:
             prompt += "\n\nAbout this project:\n" + p.notes
         model = self.cfg.models.get("ask", self.cfg.models["build"])
-        r = self._record("ask", t, p, model, lambda logfile: claude.run(
+        edits = self.edits.get(t["id"], 0)
+        # In a copy of the session (fork): the session stays as it was before this answer, for a Stop or an edit.
+        r = self._record("ask", t, p, model, lambda logfile, on_start: claude.run(
             self.cfg, p, kind="ask", prompt=prompt, system=prompt_file("ask.md"), model=model,
-            session_id=t["session_id"], readonly=True, attachments=attachments_dir(p.slug), timeout_s=1800,
-            log_path=logfile))
-        if not r.ok:
-            self._chat_failed(t, r)
-            return
-        seen = {m["id"] for m in msgs}
-        with db.connect() as c:                   # only what it was given: anything I sent meanwhile is answered next
-            c.executemany("UPDATE messages SET seen_by_claude = 1 WHERE id = ?", [(i,) for i in seen])
-        d = r.data or {}
-        db.add_message(t["id"], "claude", (d.get("reply") or claude.without_json(r.text)).strip()[:4000] or "(no reply)")
-        upd = {"session_id": r.session_id or t["session_id"]}
-        if (d.get("ask") or "").strip():
-            upd["ask"] = d["ask"].strip()[:200]
-        if not db.unseen_messages(t["id"]):
-            upd["state"] = "waiting"
-        db.update_thread(t["id"], **upd)
+            session_id=t["session_id"], fork=True, readonly=True, attachments=attachments_dir(p.slug),
+            timeout_s=1800, log_path=logfile, on_start=on_start))
+        with self.edit_lock:
+            if self.edits.get(t["id"], 0) != edits:   # I edited a message meanwhile: the edited version is answered
+                return
+            if r.stopped:                             # Stop: as if it never ran; what it was given goes with my next
+                db.add_message(t["id"], "idle", "Stopped.")
+                db.update_thread(t["id"], state="waiting")
+                return
+            if not r.ok:
+                self._chat_failed(t, r)
+                return
+            # Only what it was given: anything I sent meanwhile is answered next.
+            db.given_to_plan([m["id"] for m in msgs], t["session_id"])
+            d = r.data or {}
+            db.add_message(t["id"], "claude",
+                           (d.get("reply") or claude.without_json(r.text)).strip()[:4000] or "(no reply)")
+            upd = {"session_id": r.session_id or t["session_id"]}
+            if (d.get("ask") or "").strip():
+                upd["ask"] = d["ask"].strip()[:200]
+            if not db.unseen_messages(t["id"]):
+                upd["state"] = "waiting"
+            db.update_thread(t["id"], **upd)
 
     def triage(self, t: dict) -> None:
         """Title it, and note any earlier threads it's about (context for its first run). It's always a thread of its
@@ -255,9 +285,10 @@ class Engine:
         prompt = ("The new ticket:" + sent + "\n\n" + fmt_messages(msgs) + "\n\nRecent threads in this project:\n"
                   + ("\n".join(lines) or none))
         model = self.cfg.models["triage"]
-        r = self._record("triage", t, p, model, lambda logfile: claude.run(
+        r = self._record("triage", t, p, model, lambda logfile, on_start: claude.run(
             self.cfg, p, kind="triage", prompt=prompt, system=prompt_file("triage.md"), model=model, readonly=True,
-            attachments=attachments_dir(p.slug), timeout_s=900, log_path=logfile, persist=False))
+            attachments=attachments_dir(p.slug), timeout_s=900, log_path=logfile, persist=False,
+            on_start=on_start))
         if not r.ok or not r.data:
             self._chat_failed(t, r)
             return
@@ -287,9 +318,14 @@ class Engine:
         prompt = (f"A ticket that's under way, which has just been submitted for build: #{t['id']} {t['title']}\n\n"
                   "The conversation so far:\n\n" + fmt_messages(db.messages(t["id"])))
         model = self.cfg.models["triage"]
-        r = self._record("triage", t, p, model, lambda logfile: claude.run(
+        r = self._record("triage", t, p, model, lambda logfile, on_start: claude.run(
             self.cfg, p, kind="triage", prompt=prompt, system=prompt_file("triage.md"), model=model, readonly=True,
-            attachments=attachments_dir(p.slug), timeout_s=900, log_path=logfile, persist=False))
+            attachments=attachments_dir(p.slug), timeout_s=900, log_path=logfile, persist=False,
+            on_start=on_start))
+        if r.stopped:                                 # Stop while it's checked: back to Open, in Plan
+            db.add_message(t["id"], "idle", "Stopped.")
+            db.update_thread(t["id"], state="waiting", mode="ask", now=0)
+            return
         if not r.ok or not r.data:
             self._chat_failed(t, r)
             return
@@ -370,13 +406,19 @@ class Engine:
         else:
             if t["session_id"]:
                 # The session may be a Plan chat's: say plainly that this is a build, and which block ends it.
-                prompt = (BUILD_NOW + "New in this thread since your last reply:\n\n"
-                          + fmt_messages(db.unseen_messages(t["id"])))
+                prompt = (BUILD_NOW + (STOPPED_NOTE if last_build_stopped(t["id"]) else "")
+                          + "New in this thread since your last reply:\n\n" + fmt_messages(db.unseen_messages(t["id"])))
             else:
                 prompt = f"Thread #{t['id']}: {t['title']}\n\n" + fmt_messages(db.messages(t["id"])) + related_context(t)
         r = self._build_run(t, p, prompt)
 
         while True:
+            if r.stopped:                                     # Stop: the work so far is parked for when it carries on
+                stashed = gitops.stash(p, t["id"])
+                db.add_message(t["id"], "idle", "Stopped. " + ("The work so far is put aside, and comes back when it "
+                                                               "builds again." if stashed else "Nothing was changed."))
+                db.update_thread(t["id"], state="waiting", stashed=int(stashed), resume=0, now=0)
+                return
             if not r.ok:
                 if r.limit_hit:
                     self.builds_paused_until = self._limit_pause(r)
@@ -431,9 +473,9 @@ class Engine:
         timeout = full
         if not t["now"]:                          # a night build ends with the night: the day's windows are mine
             timeout = max(60, min(full, int(budget.night_left(self.cfg))))
-        r = self._record("build", t, p, model, lambda logfile: claude.run(
+        r = self._record("build", t, p, model, lambda logfile, on_start: claude.run(
             self.cfg, p, kind="build", prompt=prompt, system=system, model=model, session_id=t["session_id"],
-            attachments=attachments_dir(p.slug), timeout_s=timeout, log_path=logfile))
+            attachments=attachments_dir(p.slug), timeout_s=timeout, log_path=logfile, on_start=on_start))
         if r.timed_out and timeout < full:
             r.night_cut = True
             r.error = f"the night ended at {self.cfg.night_end}"
@@ -520,8 +562,7 @@ class Engine:
                 c.execute("UPDATE messages SET attachments = ? WHERE id = ?", (json.dumps(names), mid))
         upd: dict = {}
         if t["state"] != "triage" and not keep_ask:   # what I'm asking now, in my words until the next run sums it up
-            first = text.strip().splitlines()[0] if text.strip() else ""
-            upd["ask"] = first[:140] + ("…" if len(first) > 140 or "\n" in text.strip() else "")
+            upd["ask"] = ask_line(text)
         if t["state"] in ("waiting", "done") and t["mode"] == "ask":
             upd["state"] = "discussing"
         elif t["state"] in ("waiting", "done"):          # submitted for build: checked once, now, that there's enough
@@ -537,6 +578,53 @@ class Engine:
         self.backoff.pop(thread_id, None)
         self.chat_wake.set()
         self.build_wake.set()
+
+    def stop(self, thread_id: int) -> None:
+        """Stop on the page: the run on this ticket is killed. Plan: as if it never answered. Build: its work so far
+        is put aside for when it carries on. Either way it's back in Open, waiting on me."""
+        with self.run_lock:
+            name = self.running.get(thread_id)
+            if not name:
+                raise ValueError("Nothing is running on this ticket that can be stopped")
+            self.stopped.add(thread_id)
+        self._kill(name)
+
+    def _kill(self, name: str) -> None:
+        subprocess.run(["docker", "kill", name], capture_output=True)
+
+    def edit_message(self, thread_id: int, mid: int, text: str) -> None:
+        """Edit one of my messages in Plan, like Claude's chat: what came after it is deleted, Claude's session goes
+        back to the copy from before it was given this message, and the edited version is answered."""
+        with self.edit_lock:
+            t = db.thread(thread_id)
+            msgs = db.messages(thread_id)
+            if mid not in editable(t, msgs):
+                raise ValueError("Only my messages since the last build can be edited, in Plan")
+            m = next(x for x in msgs if x["id"] == mid)
+            self.edits[thread_id] = self.edits.get(thread_id, 0) + 1   # an answer still running is thrown away
+            for g in db.delete_messages_after(thread_id, mid):
+                if g["attachments"]:
+                    shutil.rmtree(attachments_dir(t["project"]) / str(g["id"]), ignore_errors=True)
+            upd: dict = {"state": "discussing", "ask": ask_line(text)}
+            with db.connect() as c:
+                if m["seen_by_claude"]:
+                    # Back to the session the answer to it carried on (each answer is a copy: that one is as it
+                    # was). Whatever else that answer was given goes again with the edited message.
+                    upd["session_id"] = m["given_session"] or None
+                    c.execute("UPDATE messages SET seen_by_claude = 0, given_session = NULL "
+                              "WHERE thread_id = ? AND id < ? AND given_session = ?",
+                              (thread_id, mid, m["given_session"]))
+                c.execute("UPDATE messages SET text = ?, seen_by_claude = 0, given_session = NULL WHERE id = ?",
+                          (text, mid))
+            db.update_thread(thread_id, **upd)
+        with self.run_lock:
+            name = self.running.get(thread_id)
+            if name:
+                self.stopped.add(thread_id)
+        if name:
+            self._kill(name)
+        self.backoff.pop(thread_id, None)
+        self.chat_wake.set()
 
     def report(self, thread_id: int, text: str) -> int:
         """Report in a chat's + menu: a conversation that didn't go how I wanted becomes a ticket on idle-code itself
@@ -659,6 +747,31 @@ class Engine:
                     ok, out = gitops.sh(p, p.check.replace("{sha}", head))
                     redeploy += ("\ncheck ok" if ok else "\ncheck failed: " + out)
             return {"moved": moved, "held": held, "release": release_out, "redeploy": redeploy[-2000:]}
+
+
+def ask_line(text: str) -> str:
+    """What I'm asking now, in my words until the next run sums it up: my message's first line."""
+    first = text.strip().splitlines()[0] if text.strip() else ""
+    return first[:140] + ("…" if len(first) > 140 or "\n" in text.strip() else "")
+
+
+def editable(t: dict, msgs: list[dict]) -> set[int]:
+    """My messages I can edit: in Plan, since the thread's last build started (nothing built can be edited away),
+    and either not answered yet or answered in a copy of the session that editing can go back to."""
+    if not t or t["mode"] != "ask" or t["state"] not in ("waiting", "discussing"):
+        return set()
+    with db.connect() as c:
+        since = c.execute("SELECT MAX(started_at) FROM runs WHERE thread_id = ? AND kind = 'build'",
+                          (t["id"],)).fetchone()[0] or 0
+    return {m["id"] for m in msgs if m["author"] == "me" and m["created_at"] > since
+            and (not m["seen_by_claude"] or m.get("given_session") is not None)}
+
+
+def last_build_stopped(thread_id: int) -> bool:
+    with db.connect() as c:
+        r = c.execute("SELECT outcome FROM runs WHERE thread_id = ? AND kind = 'build' ORDER BY id DESC LIMIT 1",
+                      (thread_id,)).fetchone()
+    return bool(r) and r["outcome"] == "stopped"
 
 
 REPORT_LOG_MAX = 2_000_000       # per run log attached to a report: its start (the prompt) and its end are kept

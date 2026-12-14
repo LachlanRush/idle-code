@@ -29,6 +29,7 @@ class Result:
     limit_hit: bool = False             # stopped by the 5-hour or weekly limit
     timed_out: bool = False
     night_cut: bool = False             # a night build stopped because the night ended (not a failure)
+    stopped: bool = False               # I stopped it (the page's Stop button)
     error: str = ""
     log: str = ""
 
@@ -162,7 +163,10 @@ thread its merged_into points at; a report's message has report_of in its contex
 
 def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: str, session_id: str | None = None,
         readonly: bool = False, attachments: Path | None = None, timeout_s: int | None = None,
-        log_path: Path | None = None, persist: bool = True) -> Result:
+        log_path: Path | None = None, persist: bool = True, fork: bool = False, on_start=None) -> Result:
+    """fork: carry on the session in a copy of it, with a new id, leaving the session itself as it was (Plan runs:
+    a stopped answer leaves no trace, and editing a message goes back to the copy from before it).
+    on_start(container name): called once the run has started, so it can be stopped."""
     run_dir = cfgmod.DATA_DIR / "run-inputs" / uuid.uuid4().hex[:12]
     run_dir.mkdir(parents=True)
     image, note = project_image(cfg, p) if kind == "build" else (cfg.container["base_image"], "")
@@ -186,6 +190,8 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
               " --output-format stream-json --verbose")
     if session_id:
         claude += f" --resume {shlex.quote(session_id)}"
+        if fork:
+            claude += " --fork-session"
     if not persist:
         claude += " --no-session-persistence"
     inner = ("sudo chown claude: /home/claude/.claude /home/claude/.cache /home/claude/venv 2>/dev/null; "
@@ -198,6 +204,8 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
     timed_out = False
     with log_path.open("w") as log:
         proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
+        if on_start:
+            on_start(name)
         try:
             proc.wait(timeout=timeout_s)
         except subprocess.TimeoutExpired:

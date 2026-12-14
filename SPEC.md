@@ -109,7 +109,16 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
 - Ask-mode runs use Claude's plan mode, with the project mounted read-only as well. They don't wait for the usage
   check or for a build to finish; they run alongside. Their replies are about 100–150 words, longer only when really
   needed; a plan in one is the approach and the decisions for me, with the detail left in Claude's plan file.
-- A reply in a thread resumes the same Claude session, in either mode.
+- A reply in a thread resumes the same Claude session, in either mode. A Plan answer carries it on in a copy
+  (`--fork-session`), adopted only when the answer finishes, so the session from before each answer stays as it was.
+- **Stop** (the send button, while it's Thinking, Checking or Running and the box is empty) kills the run's container.
+  Plan: as if it never answered; what it was given goes with my next message. Checking: back to Open, in Plan. Build:
+  its work so far is stashed for the thread, and the next build unstashes it and is told it was stopped. Not while
+  deploying.
+- **Edit** (under my message, on hover or a tap): only in Plan, and only my messages since the thread's last build
+  (so nothing built can be edited away). Everything after it is deleted, and the session goes back to the one from
+  before it was given that message (each message records it); the edited version is then answered. No forks to flip
+  between: the old version is gone.
 
 ## 7. Runs
 

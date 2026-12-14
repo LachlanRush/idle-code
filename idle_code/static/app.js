@@ -17,12 +17,16 @@ const I = {
   check: icon("M4.5 10.5l3.5 3.5 7.5-8"),
   file: icon("M11 3H6.5A1.5 1.5 0 005 4.5v11A1.5 1.5 0 006.5 17h7a1.5 1.5 0 001.5-1.5V7zM11 3v4h4"),
   moon: icon("M16 12.3A6.5 6.5 0 017.7 4 6.5 6.5 0 1016 12.3z"),
+  pencil: icon("M12.5 4.5l3 3M4 16l.8-3.6 8.9-8.9a1.4 1.4 0 012 0l.8.8a1.4 1.4 0 010 2l-8.9 8.9z"),
+  stop: `<svg viewBox="0 0 20 20"><rect x="5.5" y="5.5" width="9" height="9" rx="1.8" fill="currentColor" stroke="none"/></svg>`,
 };
 
 let board = null;
 let toBottom = false;       // after I send something: show the end of the chat, where it went
 const drafts = {};          // message box text, by thread id or "new:<project>"
 const notices = {};         // a line above a chat's message box for a while, by thread id (e.g. "Reported")
+let editing = null;         // {id, text}: one of my messages being edited, in place
+const stopping = new Set(); // tickets I've pressed Stop on, until their run has ended
 let seenOpen = new Set(), seenQueued = new Set();   // ids per column at the last render: one that changes column slides in
 
 async function api(path, opts = {}) {
@@ -111,13 +115,21 @@ function item(t, sel, arrived) {
 
 // ---------- the chat ----------
 function message(m, slug, fresh) {
+  if (m.author === "me" && editing?.id === m.id) {
+    return `<form class="edit-box" data-edit-form="${m.id}"><textarea rows="2">${esc(editing.text)}</textarea>
+      <div class="edit-bar"><span class="meta">Everything after it is replaced</span>
+        <button type="button" class="btn ghost" data-edit-cancel>Cancel</button><button type="submit" class="btn primary">Save</button></div></form>`;
+  }
   if (m.author === "me" || m.author === "claude") {
     const files = m.attachments?.length ? `<div class="files-out">${m.attachments.map((a) =>
       `<a class="file-chip" href="/attachments/${encodeURIComponent(slug)}/${a.split("/").map(encodeURIComponent).join("/")}" target="_blank">${I.file}${esc(a.split("/").pop())}</a>`).join("")}</div>` : "";
     // Replies are written to be as short as they can be, so all of it shows. (Older ones kept extra details apart.)
     const text = m.details ? `${m.text}\n\n${m.details}` : m.text;
     const body = m.author === "claude" ? `<div class="prose">${blocks(text)}</div>` : `<div class="body">${md(text)}</div>`;
-    return `<div class="msg ${m.author} ${fresh ? "fresh" : ""}">${body}${files}</div>`;
+    const bubble = `<div class="msg ${m.author} ${fresh ? "fresh" : ""}">${body}${files}</div>`;
+    // Like Claude's chat: Edit under my message (on hover, or a tap on a phone). Only in Plan, since the last build.
+    return m.author === "me" && m.editable ? `<div class="me-wrap">${bubble}<div class="msg-acts">
+      <button type="button" class="act" data-edit="${m.id}" title="Edit">${I.pencil}</button></div></div>` : bubble;
   }
   return `<div class="msg idle">${esc(m.text)}</div>`;
 }
@@ -137,9 +149,11 @@ function renderThread(p, t) {
   $("#thread-head").innerHTML = `<button class="icon-btn back" data-back title="Back">${I.back}</button>
     <div class="titles"><h2>${esc(titleOf(t))}</h2></div>`;
 
+  if (editing && !t.messages.some((m) => m.id === editing.id && m.editable)) editing = null;   // left it, or it went to build
   // Only redraw the chat when it changed, so scrolling and selecting text aren't disturbed by the refresh.
   const last = t.messages[t.messages.length - 1];
-  const sig = [t.id, t.state, t.messages.length, last?.id].join(":");
+  const sig = [t.id, t.state, t.messages.length, last?.id,
+    t.messages.map((m) => `${m.id}${m.editable ? "e" : ""}${m.text.length}`).join(","), editing?.id ?? ""].join(":");
   let scroll = false;
   if (msgs.dataset.sig !== sig) {
     const [prevId, , , prevLast] = (msgs.dataset.sig || "").split(":");
@@ -153,6 +167,8 @@ function renderThread(p, t) {
   }
   renderDock(p, t);
   if (scroll) msgs.scrollTop = msgs.scrollHeight;   // after the message box settles, which can change the chat's height
+  const box = editing && $(".edit-box textarea", msgs);
+  if (box && document.activeElement !== box) { grow(box); box.focus(); box.setSelectionRange(box.value.length, box.value.length); }
 }
 
 // The bottom of the chat: the message box, for every ticket. A waiting one also says when it runs.
@@ -217,8 +233,14 @@ function syncDock(t) {
   }
   $("textarea", form).placeholder = t ? "Reply…" : "Describe a ticket…";
   const send = $(".send", form);
-  send.disabled = !text && (!t || sorting || (mode === "ask" && !waiting) || (mode === "build" && waiting));
-  send.title = mode === "ask" && waiting ? "Back to Plan" : mode === "build" ? "Build" : "Send";
+  // While it's Thinking, Checking or Running, and I'm not typing: Stop. (Typing: sent for after the current run.)
+  const stop = !!t?.running && !text;
+  if (form.dataset.stop !== (stop ? "1" : "")) { form.dataset.stop = stop ? "1" : ""; send.innerHTML = stop ? I.stop : I.send; }
+  send.classList.toggle("stop", stop);
+  send.disabled = stop ? stopping.has(t.id)
+    : !text && (!t || sorting || (mode === "ask" && !waiting) || (mode === "build" && waiting));
+  send.title = stop ? (stopping.has(t.id) ? "Stopping…" : "Stop")
+    : mode === "ask" && waiting ? "Back to Plan" : mode === "build" ? "Build" : "Send";
   const status = $(".dock-status", dock);
   status.innerHTML = t && notices[t.id] ? notices[t.id] : !waiting ? "" : t.state === "building" ? `<span class="spark">✳</span>Working on it`
     : t.now ? `${I.bolt}Runs next`
@@ -238,6 +260,8 @@ async function loadBoard() {
     return;
   }
   version ??= board.version;
+  const live = new Set(board.projects.flatMap((p) => [...p.answered, ...p.pending]).filter((t) => t.running).map((t) => t.id));
+  stopping.forEach((id) => { if (!live.has(id)) stopping.delete(id); });
   const reviews = board.projects.reduce((n, p) => n + p.review, 0);
   $("#review-btn").innerHTML = "Review" + (reviews ? ` <span class="badge">${reviews}</span>` : "");
   $("#review-btn").disabled = !reviews;      // nothing to check: greyed out
@@ -288,7 +312,7 @@ function grow(ta) { ta.style.height = "auto"; ta.style.height = Math.min(ta.scro
 
 async function send(now) {
   const form = $("#dock form");
-  if (!form || form.dataset.busy) return;
+  if (!form || form.dataset.busy || form.dataset.stop) return;    // Stop is a click, never Enter
   const {slug, sel} = where(), ta = $("textarea", form), mode = form.dataset.mode, text = ta.value.trim();
   const waiting = !!form.dataset.waiting;
   if ($(".send", form).disabled) return;
@@ -314,6 +338,35 @@ async function send(now) {
     await loadBoard();
   } catch (err) { alert("Couldn't send: " + err.message); }
   finally { toBottom = false; delete form.dataset.busy; ta.disabled = false; syncDock(findThread(board?.projects.find((p) => p.slug === slug), sel)); }
+}
+
+async function stopRun(id) {
+  stopping.add(id);
+  syncDock(findThread(board.projects.find((p) => p.slug === where().slug), id));
+  try { await post(`/api/threads/${id}/stop`); } catch (err) { stopping.delete(id); alert("Couldn't stop: " + errText(err)); }
+  await loadBoard();
+}
+
+// ---------- editing one of my messages (Plan) ----------
+const editedThread = () => findThread(board.projects.find((p) => p.slug === where().slug), where().sel);
+function startEdit(id) {
+  const m = editedThread()?.messages.find((x) => x.id === id);
+  if (!m) return;
+  editing = {id, text: m.text};
+  render();
+}
+function cancelEdit() { editing = null; render(); }
+async function saveEdit() {
+  const form = $(".edit-box"), text = editing?.text.trim();
+  if (!form || !text || form.dataset.busy) return;
+  if (text === editedThread()?.messages.find((m) => m.id === editing.id)?.text) return cancelEdit();   // unchanged
+  form.dataset.busy = "1";
+  try {
+    await post(`/api/threads/${where().sel}/messages/${editing.id}/edit`, {text});
+    editing = null; toBottom = true;
+    await loadBoard();
+  } catch (err) { alert("Couldn't edit: " + errText(err)); }
+  finally { toBottom = false; delete form.dataset.busy; }
 }
 
 // ---------- review ----------
@@ -593,6 +646,12 @@ document.addEventListener("input", (e) => {
   syncDock(findThread(p, sel));
 });
 
+document.addEventListener("input", (e) => {
+  if (!e.target.closest?.(".edit-box") || !editing) return;
+  editing.text = e.target.value;
+  grow(e.target);
+});
+
 document.addEventListener("click", async (e) => {
   const el = (s) => e.target.closest(s);
   const {slug} = where();
@@ -651,7 +710,18 @@ document.addEventListener("click", async (e) => {
     $("#dock textarea")?.focus();
     return post(`/api/threads/${id}/mode`, {mode});
   }
-  if (el(".send")) { e.preventDefault(); return send(false); }
+  if (el(".send")) {
+    e.preventDefault();
+    return el("form")?.dataset.stop ? stopRun(where().sel) : send(false);
+  }
+  if (el("[data-edit]")) return startEdit(+el("[data-edit]").dataset.edit);
+  if (el("[data-edit-cancel]")) return cancelEdit();
+  // A phone has no hover: a tap on my message shows its Edit button.
+  if (el(".me-wrap") && touch() && !el("a")) {
+    const w = el(".me-wrap"), was = w.classList.contains("show");
+    document.querySelectorAll(".me-wrap.show").forEach((x) => x.classList.remove("show"));
+    return w.classList.toggle("show", !was);
+  }
   if (el("#review-btn")) { $("#review").hidden = false; return loadReview(); }
   // Done: close the list; ticked and backend work moves to main and is released in the background.
   if (el("#review-done") || e.target.id === "review") { $("#review").hidden = true; post("/api/review/done").catch(() => {}); return loadBoard(); }
@@ -660,7 +730,9 @@ document.addEventListener("click", async (e) => {
   if (pt && el(".no")) { const f = $("form", pt); f.hidden = false; $("input", f).focus(); return; }
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { closeMenus(); closeReport(); closeAdd(); }
+  if (e.key === "Escape") { closeMenus(); closeReport(); closeAdd(); if (editing) cancelEdit(); }
+  // The edit box: Enter saves, Shift+Enter is a new line.
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target.closest?.(".edit-box")) { e.preventDefault(); saveEdit(); }
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && e.target.closest?.("#report")) { e.preventDefault(); sendReport(); }
   if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[data-open]")) { e.preventDefault(); e.target.click(); }
 });
@@ -668,6 +740,7 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (e.target.closest("#dock")) return send(false);
+  if (e.target.closest(".edit-box")) return saveEdit();
   if (e.target.closest("#report")) return sendReport();
   if (e.target.closest("#add")) return submitAdd();
   const pt = e.target.closest(".point");
@@ -689,7 +762,7 @@ loadBoard();
 // Every 10 s; every 2 s while something is being answered or sorted, so Plan mode feels like a chat.
 let lastPoll = 0;
 setInterval(() => {
-  const busy = board?.projects.some((p) => [...p.answered, ...p.pending].some((t) => t.state === "discussing" || t.state === "triage"));
+  const busy = stopping.size || board?.projects.some((p) => [...p.answered, ...p.pending].some((t) => t.state === "discussing" || t.state === "triage"));
   if (document.hidden || Date.now() - lastPoll < (busy ? 2000 : 10000)) return;
   lastPoll = Date.now();
   loadBoard();

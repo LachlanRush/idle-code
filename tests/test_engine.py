@@ -34,10 +34,16 @@ def setup(tmp_path, monkeypatch):
     def fake_run(cfg, p, *, kind, prompt, **kw):
         step = script.pop(0)
         assert step["kind"] == kind, (step["kind"], kind)
+        if kw.get("on_start"):
+            kw["on_start"](f"idle-dm-{kind}-test")
         if "check" in step:
             step["check"](prompt)
+        if "kw" in step:
+            step["kw"](kw)
         if "edit" in step:
             step["edit"](repo)
+        if step.get("killed"):                     # its container was killed (Stop)
+            return claude.Result(ok=False, error="exit code 137", session_id=step.get("session"))
         return claude.Result(ok=True, text="done", data=step["data"], session_id=step.get("session", "s1"))
 
     monkeypatch.setattr(claude, "run", fake_run)
@@ -607,3 +613,160 @@ def test_removed_project_is_left_alone(setup):
     db.update_thread(db.new_thread("gone", "done", "Old"), review_state="open", review_point="Check it")
     assert not e.chat_step()                  # no Claude run (script is empty), no KeyError
     assert e.review_items() == []
+
+
+# --- Stop and edit (#37) ---------------------------------------------------------------------------------------------
+
+def plan_chat(e, script, text="what colour should it be?"):
+    """A new ticket sorted as a Plan chat, and answered: its first answer starts the session s1."""
+    tid = e.new_ticket("demo", text)
+    script.append({"kind": "triage", "data": {"title": "Colour", "kind": "ask"}})
+    script.append({"kind": "ask", "data": {"reply": "Blue?"}, "session": "s1"})
+    e.chat_step(); e.chat_step()
+    assert db.thread(tid)["state"] == "waiting"
+    return tid
+
+
+def test_stop_a_plan_answer_as_if_it_never_ran(setup, monkeypatch):
+    e, repo, origin, script = setup
+    killed = []
+    monkeypatch.setattr(e, "_kill", killed.append)
+    tid = plan_chat(e, script)
+    e.add_message(tid, "or green?")
+    script.append({"kind": "ask", "check": lambda prompt: e.stop(tid), "killed": True, "session": "s2"})
+    e.chat_step()
+    t = db.thread(tid)
+    assert killed == ["idle-dm-ask-test"] and tid not in e.running
+    assert t["state"] == "waiting" and t["session_id"] == "s1" and tid not in e.backoff   # the copy it ran in is dropped
+    assert db.messages(tid)[-1]["text"] == "Stopped."
+    assert [m["text"] for m in db.unseen_messages(tid)] == ["or green?"]                 # goes with my next message
+    assert db.runs(1)[0]["outcome"] == "stopped"
+
+    seen = {}
+    e.add_message(tid, "actually, red")
+    script.append({"kind": "ask", "check": lambda prompt: seen.setdefault("prompt", prompt),
+                   "kw": lambda kw: seen.setdefault("kw", kw), "data": {"reply": "Red."}, "session": "s3"})
+    e.chat_step()
+    assert "or green?" in seen["prompt"] and "actually, red" in seen["prompt"]
+    assert seen["kw"]["session_id"] == "s1" and seen["kw"]["fork"] is True              # each answer in a copy
+    assert db.thread(tid)["session_id"] == "s3"
+
+
+def test_stop_needs_something_running(setup):
+    e, repo, origin, script = setup
+    tid = plan_chat(e, script)
+    with pytest.raises(ValueError):
+        e.stop(tid)
+
+
+def test_edit_goes_back_to_the_session_from_before_the_message(setup):
+    e, repo, origin, script = setup
+    tid = plan_chat(e, script)
+    e.add_message(tid, "green then")
+    script.append({"kind": "ask", "data": {"reply": "Green it is."}, "session": "s2"})
+    e.chat_step()
+    e.add_message(tid, "darker")
+    script.append({"kind": "ask", "data": {"reply": "Darker green."}, "session": "s3"})
+    e.chat_step()
+    mine = {m["text"]: m["id"] for m in db.messages(tid) if m["author"] == "me"}
+    assert editable(tid) == set(mine.values())
+
+    e.edit_message(tid, mine["green then"], "red then")
+    t = db.thread(tid)
+    assert [m["text"] for m in db.messages(tid)][-2:] == ["Blue?", "red then"]        # what came after it is gone
+    assert t["state"] == "discussing" and t["session_id"] == "s1" and t["ask"] == "red then"
+    seen = {}
+    script.append({"kind": "ask", "check": lambda prompt: seen.setdefault("prompt", prompt),
+                   "kw": lambda kw: seen.setdefault("kw", kw), "data": {"reply": "Red it is."}, "session": "s4"})
+    e.chat_step()
+    assert "red then" in seen["prompt"] and "darker" not in seen["prompt"] and "green" not in seen["prompt"]
+    assert seen["kw"]["session_id"] == "s1"
+
+    # The first message: back to no session at all, so the whole (edited) chat is given again.
+    e.edit_message(tid, mine["what colour should it be?"], "what shade of blue?")
+    assert db.thread(tid)["session_id"] is None and len(db.messages(tid)) == 1
+    script.append({"kind": "ask", "check": lambda prompt: seen.update(prompt=prompt),
+                   "kw": lambda kw: seen.update(kw=kw), "data": {"reply": "Navy."}, "session": "s5"})
+    e.chat_step()
+    assert seen["prompt"].startswith(f"Thread #{tid}: Colour") and "what shade of blue?" in seen["prompt"]
+    assert seen["kw"]["session_id"] is None
+
+
+def test_edit_while_it_answers_throws_the_answer_away(setup, monkeypatch):
+    e, repo, origin, script = setup
+    killed = []
+    monkeypatch.setattr(e, "_kill", killed.append)
+    tid = plan_chat(e, script)
+    e.add_message(tid, "green then")
+    mid = db.messages(tid)[-1]["id"]
+    script.append({"kind": "ask", "check": lambda prompt: e.edit_message(tid, mid, "red then"),
+                   "killed": True, "session": "s2"})
+    e.chat_step()
+    t = db.thread(tid)
+    assert killed and t["state"] == "discussing" and t["session_id"] == "s1"
+    assert [m["text"] for m in db.messages(tid)][-1] == "red then"                     # no "Stopped." note
+    script.append({"kind": "ask", "data": {"reply": "Red it is."}, "session": "s3"})
+    e.chat_step()
+    assert db.messages(tid)[-1]["text"] == "Red it is." and db.thread(tid)["state"] == "waiting"
+
+
+def test_only_plan_messages_since_the_last_build_can_be_edited(setup):
+    e, repo, origin, script = setup
+    tid = plan_chat(e, script)
+    first = db.messages(tid)[0]["id"]
+    db.update_thread(tid, mode="build")
+    assert editable(tid) == set()                                                       # Build: no editing
+    db.start_run("demo", "build", tid, "m", None, None, "")
+    db.update_thread(tid, mode="ask", state="waiting")
+    e.add_message(tid, "now make it bigger")
+    later = db.messages(tid)[-1]["id"]
+    assert editable(tid) == {later}
+    with pytest.raises(ValueError):
+        e.edit_message(tid, first, "something else")
+
+
+def test_stop_a_build_puts_its_work_aside_and_it_carries_on_from_it(setup, monkeypatch):
+    e, repo, origin, script = setup
+    monkeypatch.setattr(e, "_kill", lambda name: None)
+    tid = e.new_ticket("demo", "make it blue")
+    script.append({"kind": "triage", "data": {"title": "Blue"}})
+    e.chat_step(); e.run_now(tid)
+    script.append({"kind": "build", "edit": lambda r: (r / "half.txt").write_text("wip"),
+                   "check": lambda prompt: e.stop(tid), "killed": True, "session": "b1"})
+    e.build_step()
+    t = db.thread(tid)
+    assert t["state"] == "waiting" and t["stashed"] == 1 and t["attempts"] == 0 and t["now"] == 0
+    assert not (repo / "half.txt").exists() and db.messages(tid)[-1]["text"].startswith("Stopped. The work so far")
+
+    e.add_message(tid, "use navy", now=True)
+    script.append({"kind": "triage", "data": {"kind": "build"}})
+    e.chat_step()
+    seen = {}
+    script.append({"kind": "build", "check": lambda prompt: seen.update(prompt=prompt, half=(repo / "half.txt").exists()),
+                   "edit": lambda r: (r / "app.txt").write_text("colour = navy\n"),
+                   "data": {"reply": "Navy", "review_point": None}})
+    e.build_step()
+    assert seen["half"] and engine.STOPPED_NOTE in seen["prompt"] and "use navy" in seen["prompt"]
+    assert db.thread(tid)["state"] == "done"
+
+
+def test_stop_and_edit_api(setup):
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    e, repo, origin, script = setup
+    c = TestClient(web.create_app(e))
+    tid = plan_chat(e, script)
+    mid = db.messages(tid)[0]["id"]
+    assert c.post(f"/api/threads/{tid}/stop").status_code == 409                     # nothing running
+    item = c.get("/api/board").json()["projects"][0]["answered"][0]
+    assert item["running"] is False and item["messages"][0]["editable"] is True
+    assert item["messages"][1]["editable"] is False                                    # Claude's
+    assert c.post(f"/api/threads/{tid}/messages/{mid}/edit", json={"text": " "}).status_code == 400
+    assert c.post(f"/api/threads/{tid}/messages/{mid}/edit", json={"text": "navy?"}).status_code == 200
+    assert db.messages(tid)[0]["text"] == "navy?" and db.thread(tid)["state"] == "discussing"
+    e.running[tid] = "idle-dm-ask-x"
+    assert c.get("/api/board").json()["projects"][0]["answered"][0]["running"] is True
+
+
+def editable(tid):
+    return engine.editable(db.thread(tid), db.messages(tid))
