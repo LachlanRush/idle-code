@@ -156,13 +156,25 @@ class Engine:
             threading.Thread(target=self._loop, args=(name, step, wake, idle_s), daemon=True, name=name).start()
         threading.Thread(target=self._restart_watch, daemon=True, name="restart").start()
 
+    def _may_start(self, name: str) -> bool:
+        """Restarting onto a new version (or about to: the flag is there before the watcher sees it): nothing new
+        starts, so a build can't slip in after idle-code's own deploy and hold the restart up. Sorting, checks and
+        Plan answers don't wait for builds: they carry on while a build is still finishing, and stop once none is."""
+        if not (self.stopping or RESTART_FLAG.exists()):
+            return True
+        return name == "chat" and "build" in self.busy
+
     def _loop(self, name: str, step, wake: threading.Event, idle_s: int) -> None:
         while True:
             with self.state_lock:
-                if not self.stopping:
+                if self._may_start(name):
                     self.busy.add(name)
-            if name not in self.busy:         # restarting: this loop stops here
-                threading.Event().wait()
+            if name not in self.busy:         # restarting: this loop stops here (chat: until no build is running)
+                if name != "chat":
+                    threading.Event().wait()
+                wake.wait(2)
+                wake.clear()
+                continue
             try:
                 did = step()
             except Exception:
@@ -265,7 +277,7 @@ class Engine:
     def chat_dispatch(self) -> bool:
         """Every sorting, check and Plan answer that's due starts straight away on a thread of its own: they run
         alongside each other and alongside builds. One at a time per thread; the next waits for it to finish."""
-        while not self.stopping:
+        while self._may_start("chat"):
             with self.chat_lock:
                 nxt = self._next_chat(skip=set(self.chatting))
                 if not nxt:

@@ -1130,3 +1130,33 @@ def test_preview_url_fallbacks():
     assert cfg.preview_url(cfg.projects["idle-code"]) == "http://100.68.159.86:8780"   # itself, on Tailscale
     assert engine.page_json({"path": "http://x:1/a/b?c", "text": "  Two\n words "}) == '{"path": "/a/b?c", "text": "Two words"}'
     assert engine.page_json({"path": None}) is None and engine.page_json("x") is None
+
+
+def test_restart_pending_holds_builds_but_not_chats_during_a_build(setup, monkeypatch, tmp_path):
+    """idle-code's own deploy leaves the restart flag: no new build may slip in before the restart (it used to, and
+    froze checks and Plan answers for that whole build). Checks and Plan answers carry on while a build finishes."""
+    import time
+    e, repo, origin, script = setup
+    flag = tmp_path / "restart"
+    monkeypatch.setattr(engine, "RESTART_FLAG", flag)
+    assert e._may_start("build") and e._may_start("chat")
+    flag.touch()                                       # deployed; the watcher hasn't seen it yet
+    assert not e._may_start("build") and not e._may_start("locate")
+    assert not e._may_start("chat")                    # no build running: nothing new, the restart comes next
+    e.busy.add("build")                                # a build still finishing
+    assert e._may_start("chat") and not e._may_start("feedback")
+    e.stopping = True
+    assert e._may_start("chat")
+
+    tid = e.new_ticket("demo", "a question")
+    script.append({"kind": "triage", "data": {"kind": "ask", "title": "Q"}})
+    e.chat_dispatch()
+    for _ in range(100):
+        if not e.chatting:
+            break
+        time.sleep(0.02)
+    assert db.thread(tid)["state"] == "discussing"     # sorted while the build ran
+
+    e.busy.discard("build")                            # build done: the restart waits for nothing new
+    e.chat_dispatch()
+    assert not e.chatting and db.thread(tid)["state"] == "discussing" and not script
