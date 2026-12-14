@@ -40,7 +40,7 @@ def attachments_dir(project: str) -> Path:
 
 
 BUILD_NOW = ("This is a build run now (not Plan): make the change, verify it, and end with the build JSON block from "
-             "your instructions, with all four keys: ask, reply, finished, review_point.\n\n")
+             "your instructions, with all five keys: ask, reply, finished, then, review_point.\n\n")
 PLAN_NOW = ("This is a Plan run now (not a build): answer or plan, read-only, and end with the Plan JSON block from "
             "your instructions (ask, reply). Don't apologise for not building: I switch to Build when I'm ready.\n\n")
 STOPPED_NOTE = ("I stopped your last build part-way. The work it had done is back in /work: carry on from it, taking "
@@ -440,8 +440,9 @@ class Engine:
                 db.update_thread(t["id"], stashed=int(stashed), resume=0, summary=reply[:300],
                                  **self._after_run(t))
                 return
+            plan = d.get("then") == "plan"                    # try it, then we keep talking: back to Plan
             if not gitops.has_changes(p):                     # an answer, or nothing needed changing
-                self._finish(t, reply, d.get("review_point"), changed=False, details=details)
+                self._finish(t, reply, d.get("review_point"), changed=False, details=details, plan=plan)
                 return
             sha = gitops.commit(p, t["id"], t["title"], reply)
             db.add_commit(t["id"], p.slug, sha)
@@ -451,7 +452,7 @@ class Engine:
             self.status["build"] = f"deploying #{t['id']} ({p.slug})"
             ok, out = gitops.deploy(p, sha)
             if ok:
-                self._finish(t, reply, d.get("review_point"), details=details)
+                self._finish(t, reply, d.get("review_point"), details=details, plan=plan)
                 return
             attempts = t["attempts"] + 1
             db.update_thread(t["id"], attempts=attempts)
@@ -492,9 +493,11 @@ class Engine:
             return {"state": "queued"}
         return {"state": "done" if done else "waiting", "now": 0}
 
-    def _finish(self, t: dict, summary: str, review_point: str | None, changed: bool = True, details: str = "") -> None:
+    def _finish(self, t: dict, summary: str, review_point: str | None, changed: bool = True, details: str = "",
+                plan: bool = False) -> None:
         """A change is done and closes itself; an answer waits for me. Anything with a review point (new, or from an
-        earlier attempt) goes (back) on the review list."""
+        earlier attempt) goes (back) on the review list. With plan (Claude is sure I want to try it and keep talking),
+        it goes back to Open as a Plan chat instead of closing."""
         db.add_message(t["id"], "claude", summary, details=details)
         point = (review_point or "").strip() or None
         if not point and t["review_point"] and changed:
@@ -502,8 +505,11 @@ class Engine:
             if not point.endswith("(another attempt)"):
                 point += " (another attempt)"
         review_state = "open" if point and changed else t["review_state"]
+        after = self._after_run(t, done=changed)
+        if plan and after["state"] != "queued":
+            after.update(state="waiting", mode="ask")
         db.update_thread(t["id"], summary=summary[:300], review_point=point or t["review_point"],
-                         review_state=review_state, resume=0, attempts=0, **self._after_run(t, done=changed))
+                         review_state=review_state, resume=0, attempts=0, **after)
 
     # --- feedback boxes ----------------------------------------------------------------------------------------------
 

@@ -35,6 +35,7 @@ A final message ending in this JSON block, and nothing after it:
 {"ask": "<what I'm asking for now, one short sentence>",
  "reply": "<all I'll read: what you changed, the answer, or the decision you need from me>",
  "finished": true,
+ "then": "close",
  "review_point": "<one short line I can check by hand on my phone, or null>"}
 ```
 
@@ -43,6 +44,9 @@ A final message ending in this JSON block, and nothing after it:
 - **reply**: as short as possible, as long as it needs to be. Facts only: no introductions, no headings, no padding, no
   lists of sources. If you need something from me, end with it. Plain Australian English; I may be on my phone.
 - **finished**: false only when you stopped to ask me something; your work so far is kept for when I answer.
+- **then**: "plan" only when you're sure I want to try this change and then keep talking about it, or that planning
+  clearly isn't finished: the ticket goes back to Open as a Plan chat with your reply. Otherwise "close": the ticket
+  closes and its review point goes on the review list. If in doubt, "close".
 - **review_point**: give one for every change I can see or hear in the app (layout, wording, behaviour of controls,
   audio, timing), even if you've checked it with screenshots: I want to try those myself. None for backend changes
   you've tested, or for answers.

@@ -74,6 +74,37 @@ def test_build_then_review_to_main(setup):
     assert sh(origin, "git", "show", "main:app.txt") == "colour = blue"
 
 
+def test_build_sure_i_want_to_try_it_goes_back_to_plan(setup):
+    """then: "plan" → the change is live and on the review list, but the ticket is an Open Plan chat, not closed.
+    Anything else closes it, as before."""
+    e, repo, origin, script = setup
+    tid = e.new_ticket("demo", "make it blue, I'll try it and we'll talk")
+    script.append({"kind": "triage", "data": {"title": "Blue"}})
+    e.chat_step(); e.run_now(tid)
+    script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
+                   "data": {"reply": "Now blue, try it", "finished": True, "then": "plan",
+                            "review_point": "It looks blue"}})
+    assert e.build_step()
+    t = db.thread(tid)
+    assert (t["state"], t["mode"], t["review_state"]) == ("waiting", "ask", "open")
+    assert db.messages(tid)[-1]["text"] == "Now blue, try it"
+    assert sh(origin, "git", "show", "dev:app.txt") == "colour = blue"
+
+    script.append({"kind": "ask", "data": {"reply": "Glad it works."}})   # my next message is a Plan chat
+    e.add_message(tid, "looks good")
+    assert db.thread(tid)["state"] == "discussing"
+    e.chat_step()
+    assert db.thread(tid)["state"] == "waiting"
+
+    tid2 = e.new_ticket("demo", "make it green")
+    script.append({"kind": "triage", "data": {"title": "Green"}})
+    e.chat_step(); e.run_now(tid2)
+    script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = green\n"),
+                   "data": {"reply": "Green", "finished": True, "then": "close", "review_point": None}})
+    e.build_step()
+    assert db.thread(tid2)["state"] == "done"
+
+
 def test_question_from_build_waits_then_answer_continues(setup):
     e, repo, origin, script = setup
     tid = e.new_ticket("demo", "change the colour")

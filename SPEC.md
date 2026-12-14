@@ -54,7 +54,8 @@ Out (unless I ask):
 
 ```
 New → Sorting ─┬→ ask:   Answering (straight away) → Open ⇄ Answering …  Resolve → Closed
-               └→ build: Queued (tonight, or now) → Running → Closed (done) or Open (it needs my decision)
+               └→ build: Queued (tonight, or now) → Running → Closed (done), or Open (it needs my decision,
+                                                                  or back in Plan to try it and keep talking)
 Open, Build button → Queued
 ```
 
@@ -70,6 +71,8 @@ Open, Build button → Queued
 - **Open**: Claude has answered, or a build needs my decision. It stays until I send it to be built, or close it
   with ✕ (nothing to build).
 - A finished change closes itself: its review point (if any) is on the review list, which is where I check it worked.
+  The exception: when Claude is sure I want to try the change and then keep talking (or planning clearly isn't
+  finished), it goes back to Open in Plan with its reply, the change live and its review point still on the list.
   Something only I can do (unlock the phone, export a file) is a reply like any other, with attachments.
 - Failing isn't a state. Claude keeps working until it's done; it asks only when a real decision is needed.
 - ✕ at the top of any card (open or waiting) closes it. Closed threads disappear; closing doesn't affect review points (§8).
