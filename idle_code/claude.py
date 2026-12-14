@@ -45,7 +45,7 @@ def reading_from_event(ev: dict) -> dict:
             "status": info.get("status")}
 
 
-LIMIT_TEXT = re.compile(r"(hit your (session|weekly|usage) limit|usage limit reached|rate limit)", re.I)
+LIMIT_TEXT = re.compile(r"(hit your (\w+ )?limit|usage limit reached|rate limit)", re.I)
 
 
 def parse_stream(lines) -> Result:

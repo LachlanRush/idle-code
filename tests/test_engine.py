@@ -1069,3 +1069,50 @@ def test_preview_url_fallbacks():
     cfg.projects["music-hunter"].preview = ""                 # left out: the feedback box's address
     assert cfg.preview_url(cfg.projects["music-hunter"]) == "http://100.90.89.29:8765"
     assert cfg.preview_url(cfg.projects["idle-code"]) == "http://100.68.159.86:8780"   # itself, on Tailscale
+
+
+def test_usage_limit_holds_everything_and_the_page_says_so(setup, monkeypatch):
+    """A run that hits the usage limit: nothing more runs until it resets (across a restart too), and the page shows
+    the held threads as held by the limit, not as Thinking, Checking or Running."""
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    import time as _t
+    e, repo, origin, script = setup
+    monkeypatch.setattr(budget, "in_night", lambda *a: False)
+    resets = _t.time() + 3600
+    tid = e.new_ticket("demo", "how would we make it themeable?")
+    script.append({"kind": "triage", "data": {"kind": "ask", "title": "Themes"}})
+    e.chat_step()
+
+    def limited(cfg, p, *, kind, **kw):
+        return claude.Result(ok=False, limit_hit=True, error="You've hit your limit · resets 7pm",
+                             reading={"five_hour": 1.0, "seven_day": 0.5, "five_resets": resets, "seven_resets": resets + 9e5})
+    monkeypatch.setattr(claude, "run", limited)
+    e.chat_step()
+    assert db.thread(tid)["state"] == "discussing"           # carries on once the limit resets
+    assert e.limit_until() == resets + 60 and not e.chat_step()
+
+    bid = e.new_ticket("demo", "make it blue")
+    db.update_thread(bid, title="Blue", state="queued", now=1)
+    assert not e.build_step()                                # builds wait too
+    c = TestClient(web.create_app(e))
+    items = {i["id"]: i for col in c.get("/api/board").json()["projects"] for i in col["pending"] + col["answered"]}
+    assert items[tid]["limit_until"] == resets + 60 and items[bid]["limit_until"] == resets + 60
+
+    assert engine.Engine(e.cfg).limit_until() == resets + 60   # a restart doesn't forget it
+    monkeypatch.setattr(engine.time, "time", lambda: resets + 61)
+    assert not e.limit_until() and not e.held_until(db.thread(tid))
+
+
+def test_build_stopped_by_the_usage_limit_says_when_it_carries_on(setup, monkeypatch):
+    import time as _t
+    e, repo, origin, script = setup
+    tid = e.new_ticket("demo", "make it blue")
+    db.update_thread(tid, title="Blue", state="queued", now=1)
+    resets = _t.time() + 3600
+    monkeypatch.setattr(claude, "run", lambda *a, **k: claude.Result(
+        ok=False, limit_hit=True, reading={"five_hour": 1.0, "seven_day": 0.5, "five_resets": resets}))
+    assert e.build_step()
+    t = db.thread(tid)
+    assert t["state"] == "queued" and t["resume"] == 1 and t["attempts"] == 0
+    assert "Usage limit reached" in db.messages(tid)[-1]["text"] and e.limit_until() == resets + 60

@@ -82,8 +82,8 @@ class Engine:
         self.cfg = cfg
         self.chat_wake = threading.Event()
         self.build_wake = threading.Event()
-        self.chat_paused_until = 0.0
-        self.builds_paused_until = 0.0
+        # Hitting the usage limit (account-wide) pauses everything until it resets; kept across a restart.
+        self.chat_paused_until = self.builds_paused_until = float(db.kv_get("limit_until") or 0)
         self.backoff: dict[int, float] = {}
         self.status = {"chat": "idle", "build": "idle", "gate": ""}
         self.lock = threading.Lock()          # one review session at a time, and not during a build's git work
@@ -243,9 +243,38 @@ class Engine:
     def _limit_pause(self, r: claude.Result) -> float:
         resets = [x for x in ((r.reading or {}).get("five_resets"), (r.reading or {}).get("seven_resets")) if x]
         reading = r.reading or {}
+        if (reading.get("seven_day") or 0) >= 1 and reading.get("seven_resets"):
+            return reading["seven_resets"] + 60
         if (reading.get("five_hour") or 0) >= 1 and reading.get("five_resets"):
             return reading["five_resets"] + 60
+        resets = [x for x in resets if x > time.time()]
         return (min(resets) + 60) if resets else time.time() + 3600
+
+    def _hit_limit(self, r: claude.Result) -> float:
+        """A run hit the usage limit: sorting, checks, Plan answers and builds all wait for it to reset (it's the
+        account's, so whatever ran next would hit it too). The page shows it on what's held, instead of Thinking."""
+        until = max(self._limit_pause(r), self.limit_until())
+        self.chat_paused_until = self.builds_paused_until = until
+        db.kv_set("limit_until", str(until))
+        self._chat_status()
+        return until
+
+    def limit_until(self) -> float:
+        """When the usage limit that was hit resets (0: not held by it)."""
+        until = max(self.chat_paused_until, self.builds_paused_until)
+        return until if until > time.time() else 0.0
+
+    def held_until(self, t: dict) -> float:
+        """For the page: when a thread held up by the usage limit carries on (0: it isn't). A held thread isn't
+        being worked on, so it isn't shown as Thinking, Checking or Running."""
+        until = self.limit_until()
+        if not until or t["id"] in self.running:
+            return 0.0
+        if t["state"] in ("triage", "discussing"):
+            return until
+        if t["state"] == "queued" and (t["now"] or budget.in_night(self.cfg)):
+            return until
+        return 0.0
 
     # --- sorting new tickets ------------------------------------------------------------------------------------------
 
@@ -419,8 +448,7 @@ class Engine:
 
     def _chat_failed(self, t: dict, r: claude.Result) -> None:
         if r.limit_hit:
-            self.chat_paused_until = self._limit_pause(r)
-            self._chat_status()
+            self._hit_limit(r)
         else:
             self.backoff[t["id"]] = time.time() + 600
             log.warning("chat run failed for #%s: %s", t["id"], r.error[:300])
@@ -499,13 +527,13 @@ class Engine:
                 db.update_thread(t["id"], stashed=int(stashed), resume=0)   # state: I may have sent something since
                 return
             if not r.ok:
-                if r.limit_hit:
-                    self.builds_paused_until = self._limit_pause(r)
+                until = self._hit_limit(r) if r.limit_hit else 0
                 failed = not (r.limit_hit or r.night_cut)      # only real failures count towards deploy_attempts
                 db.update_thread(t["id"], state="queued", resume=1, attempts=t["attempts"] + failed,
                                  session_id=r.session_id or t["session_id"])
-                db.add_message(t["id"], "idle", "Build stopped before finishing (" +
-                               ("usage limit" if r.limit_hit else r.error[:300]) + "); it carries on next time.")
+                db.add_message(t["id"], "idle", "Usage limit reached: the build stopped before finishing. It carries "
+                               f"on after the limit resets ({fmt_time(until)})." if r.limit_hit else
+                               f"Build stopped before finishing ({r.error[:300]}); it carries on next time.")
                 return
             d = r.data or {}
             if (d.get("ask") or "").strip():

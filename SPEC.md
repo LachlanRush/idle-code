@@ -203,7 +203,9 @@ line (the documented source) does not run in headless runs.
 - **5-hour windows, rolling from 22:00:** a build starts only while the window is under 90 %. A window that runs past
   08:00 is used only for its night part: one from 04:00 to 09:00 only up to 90 % × 4/5 = 72 %, leaving the rest for
   me. When only the 5-hour window is in the way, the next check is just after it resets, so the next window is taken
-  as soon as it opens; a build that hits the limit anyway waits for the reset and resumes. Two windows fit a night
+  as soon as it opens; a build that hits the limit anyway waits for the reset and resumes. Any run that hits the
+  limit (a build, sorting, a check or a Plan answer) holds everything until it resets, across a restart too; the page
+  shows the held tickets with "Usage limit reached · carries on at …" and a still orange ring, not as busy. Two windows fit a night
   (22:00–03:00 and 03:00–08:00) when the first starts at 22:00.
 - Nothing is checked or stopped mid-build except at the night's end. A build that starts just under the line may finish
   a bit over, which is what the buffer is for.

@@ -106,6 +106,8 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; }
 .dot.busy { background: var(--brand); box-shadow: 0 0 6px var(--brand); animation: pulse 1.4s ease-in-out infinite; }
 .dot.unread { background: var(--unread); }
+/* Held up by the usage limit: nothing's being done for it until the limit resets. An orange ring, still. */
+.dot.limit { border: 1.5px solid var(--brand); }
 .dot.open { background: var(--text); }
 /* In a list item the dot sits on the right edge, halfway down, in a gutter of its own: ⚡ and ✕ go top right, beside it. */
 .item.has-dot { padding-right: 29px; }
@@ -177,6 +179,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .body code, .prose code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .86em; background: var(--hover);
   border: 1px solid var(--line); padding: 1px 5px; border-radius: 5px; }
 .thinking { display: flex; align-items: center; gap: 10px; color: var(--dim); font-size: 14px; }
+.thinking.limit svg { width: 17px; height: 17px; color: var(--brand); }
 .spark { color: var(--brand); font-size: 18px; line-height: 1; display: inline-block; animation: spin 2.4s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 

@@ -21,6 +21,7 @@ const I = {
   right: icon("M8 5l5 5-5 5"),
   check: icon("M4.5 10.5l3.5 3.5 7.5-8"),
   file: icon("M11 3H6.5A1.5 1.5 0 005 4.5v11A1.5 1.5 0 006.5 17h7a1.5 1.5 0 001.5-1.5V7zM11 3v4h4"),
+  pause: icon("M10 3a7 7 0 110 14 7 7 0 010-14zM8.3 7.5v5M11.7 7.5v5"),
   moon: icon("M16 12.3A6.5 6.5 0 017.7 4 6.5 6.5 0 1016 12.3z"),
   open: icon("M11.5 4.5h4v4M15.5 4.5L9 11M13.5 11.5v3a1 1 0 01-1 1h-7a1 1 0 01-1-1v-7a1 1 0 011-1h3"),
   pencil: icon("M12.5 4.5l3 3M4 16l.8-3.6 8.9-8.9a1.4 1.4 0 012 0l.8.8a1.4 1.4 0 010 2l-8.9 8.9z"),
@@ -101,8 +102,15 @@ const lastBy = (t, who) => [...t.messages].reverse().find((m) => m.author === wh
 function findThread(p, id) { return p && id != null ? [...p.answered, ...p.pending].find((t) => t.id === id) : null; }
 
 // ---------- the lists ----------
-// Being checked, answered or built: a glowing orange dot (the word is only its tooltip).
-const busyWord = (t) => t.state === "building" ? "Running" : t.state === "discussing" ? "Thinking" : t.state === "triage" ? "Checking" : "";
+// Being checked, answered or built: a glowing orange dot (the word is only its tooltip). Held up by the usage limit
+// isn't busy: nothing's being done for it until the limit resets.
+const busyWord = (t) => t.limit_until ? "" : t.state === "building" ? "Running" : t.state === "discussing" ? "Thinking" : t.state === "triage" ? "Checking" : "";
+// When the limit resets: "7:21 pm", or "Sat 2:01 pm" when that's not today.
+function whenText(at) {
+  const d = new Date(at * 1000), time = d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" });
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString("en-AU", { weekday: "short" })} ${time}`;
+}
+const limitText = (t) => `Usage limit reached · carries on at ${whenText(t.limit_until)}`;
 // A tab's one dot: blue if anything's unread, else orange if anything's busy, else white if Open has something.
 function tabDot(q) {
   const all = [...q.answered, ...q.pending];
@@ -120,7 +128,8 @@ function item(t, sel, arrived) {
   // Running, or cut off part-way: it stays at the top of Queued, so it isn't dragged.
   const fixed = t.state === "building" || (!open && t.resume);
   // The dot has its own spot on the right, halfway down, so ⚡ and ✕ (top right) never move it.
-  const dot = busy ? `<span class="dot busy" title="${busy}"></span>` : t.unread ? `<span class="dot unread" title="Unread"></span>` : "";
+  const dot = busy ? `<span class="dot busy" title="${busy}"></span>`
+    : t.limit_until ? `<span class="dot limit" title="${esc(limitText(t))}"></span>` : t.unread ? `<span class="dot unread" title="Unread"></span>` : "";
   return `<div class="item ${t.id === sel ? "on" : ""} ${arrived ? "arrived" : ""} ${dot ? "has-dot" : ""}" data-open="${t.id}" ${fixed ? "data-fixed" : ""} role="button" tabindex="0">
       ${dot}<div class="item-title"><span class="t">${esc(titleOf(t))}</span>
         ${canNow || canClose ? `<span class="acts">
@@ -169,14 +178,16 @@ function renderThread(p, t) {
   if (editing && !t.messages.some((m) => m.id === editing.id && m.editable)) editing = null;   // left it, or it went to build
   // Only redraw the chat when it changed, so scrolling and selecting text aren't disturbed by the refresh.
   const last = t.messages[t.messages.length - 1];
-  const sig = [t.id, t.state, t.messages.length, last?.id,
+  const sig = [t.id, t.state, t.messages.length, last?.id, t.limit_until,
     t.messages.map((m) => `${m.id}${m.editable ? "e" : ""}${m.text.length}`).join(","), editing?.id ?? ""].join(":");
   let scroll = false;
   if (msgs.dataset.sig !== sig) {
     const [prevId, , , prevLast] = (msgs.dataset.sig || "").split(":");
     const sameThread = prevId === String(t.id);
     const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 60;
-    const tail = t.state === "discussing" ? `<div class="thinking"><span class="spark">✳</span>Thinking…</div>`
+    const tail = t.limit_until && (t.state === "discussing" || t.state === "triage")
+      ? `<div class="thinking limit">${I.pause}${esc(limitText(t))}</div>`
+      : t.state === "discussing" ? `<div class="thinking"><span class="spark">✳</span>Thinking…</div>`
       : t.state === "triage" ? `<div class="thinking"><span class="spark">✳</span>Checking…</div>` : "";
     msgs.innerHTML = `<div class="messages-inner">${t.messages.map((m) => message(m, p.slug, sameThread && m.id > +prevLast)).join("")}${tail}</div>`;
     msgs.dataset.sig = sig;
@@ -260,7 +271,8 @@ function syncDock(t) {
   send.title = stop ? "Stop"
     : mode === "ask" && waiting ? "Back to Plan" : mode === "build" ? "Build" : "Send";
   const status = $(".dock-status", dock);
-  status.innerHTML = t && notices[t.id] ? notices[t.id] : !waiting ? "" : t.state === "building" ? `<span class="spark">✳</span>Working on it`
+  status.innerHTML = t && notices[t.id] ? notices[t.id] : !waiting ? "" : t.limit_until ? `${I.pause}${esc(limitText(t))}`
+    : t.state === "building" ? `<span class="spark">✳</span>Working on it`
     : t.now ? `${I.bolt}Runs next`
     : `${I.moon}Builds tonight<button class="link" data-now="${t.id}">Run now</button>`;
 }

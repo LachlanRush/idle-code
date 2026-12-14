@@ -30,3 +30,9 @@ def test_parse_stream_limit():
                          "result": "You've hit your session limit · resets 3:45pm"})]
     r = parse_stream(lines)
     assert not r.ok and r.limit_hit
+
+
+def test_parse_stream_limit_plain_wording():
+    lines = [json.dumps({"type": "result", "subtype": "error", "is_error": True,
+                         "result": "You've hit your limit · resets 7pm (Europe/Berlin)"})]
+    assert parse_stream(lines).limit_hit
