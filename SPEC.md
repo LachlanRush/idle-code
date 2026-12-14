@@ -352,7 +352,8 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
   is still open, it bounces back to Open in Plan, asking it. Plan chats work the same way: Claude looks things up and
   makes routine choices itself (saying what it chose), and asks only about those. A queued ticket
   isn't checked again. (A new ticket is checked in Open instead, since most become chats.) **Enter** sends (Build: tonight), **Ctrl+Enter** = now,
-  **Shift+Enter** = new line.
+  **Shift+Enter** = new line. On a phone (touch screen) Enter is a new line in every text box (message, edit, report):
+  sending is the button.
 - **Queued** (right): tickets waiting to build or running, in the same look as Open, with ⚡ (run now;
   gone once it will run now) and ✕ (throw away). Selected, its chat stays usable: a line above the message box says
   when it runs ("Builds tonight · Run now", "Runs next", "Working on it"). Build + send adds to it (for the run that

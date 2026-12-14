@@ -1,7 +1,11 @@
 // idle code: three panes. Open tickets (Claude is waiting on me) on the left, the selected chat in the middle,
 // Queued tickets (being checked, waiting to build, or running) on the right. A new ticket sits in Open while it's checked. The address says what's open: #/project[/id|/new].
 // Sending: Enter sends (Build: for tonight; Run now on it after), Ctrl+Enter switches Plan/Build, Shift+Enter = new line.
+// On a phone (touch screen) Enter is a new line: sending is the button.
 const $ = (s, el = document) => el.querySelector(s);
+const touchScreen = matchMedia("(pointer: coarse)");
+// Enter sends in a text box: not Shift+Enter (a new line), not mid-composition, and on a phone only with Ctrl.
+const enterSends = (e) => e.key === "Enter" && !e.shiftKey && !e.isComposing && (!touchScreen.matches || e.ctrlKey || e.metaKey);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const icon = (d, box = 20) => `<svg viewBox="0 0 ${box} ${box}"><path d="${d}"/></svg>`;
 const I = {
@@ -748,7 +752,7 @@ document.addEventListener("keydown", (e) => {
 // ---------- events ----------
 document.addEventListener("keydown", (e) => {
   const ta = e.target;
-  if (ta.tagName !== "TEXTAREA" || !ta.closest("#dock") || e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+  if (ta.tagName !== "TEXTAREA" || !ta.closest("#dock") || !enterSends(e)) return;
   e.preventDefault();
   if (!(e.ctrlKey || e.metaKey)) return send(false);
   // Ctrl+Enter: the Plan/Build switch, where there is one and the other side can be picked.
@@ -849,10 +853,10 @@ document.addEventListener("click", async (e) => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") { closeMenus(); closeReport(); closeAdd(); if (editing) cancelEdit(); }
-  // The edit box: Enter saves, Shift+Enter is a new line.
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target.closest?.(".edit-box")) { e.preventDefault(); saveEdit(); }
+  // The edit box: Enter saves, Shift+Enter is a new line (on a phone Enter is too).
+  if (enterSends(e) && e.target.closest?.(".edit-box")) { e.preventDefault(); saveEdit(); }
   // The report box too: Enter sends, Shift+Enter is a new line.
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.target.closest?.("#report textarea")) { e.preventDefault(); sendReport(); }
+  if (enterSends(e) && e.target.closest?.("#report textarea")) { e.preventDefault(); sendReport(); }
   if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[data-open]")) { e.preventDefault(); e.target.click(); }
   if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown") && e.target.matches?.(".list > .item")) {
     e.preventDefault();
