@@ -595,8 +595,10 @@ async function sendReport() {
 // ---------- ＋: add a project ----------
 // One box: a name means a new project, a GitHub link an existing repo (found on this PC, or downloaded). The form
 // grows to fit. Where and Work on are type-ahead boxes like a terminal (grey = the only match, Tab takes it; Tab with
-// several lists them; the phone, with no Tab, lists them as you type), each confirmed with its button. Create / Add
-// first shows what will change in git or on GitHub, then does it.
+// several lists them; the phone, with no Tab, lists them as you type), each confirmed with its button. Where is a path
+// from one of the folders (Projects/…); Work on, left empty, means dev. A new project's branch needs no confirming: the
+// repo is new. Create / Add first shows what will change in git or on GitHub, then does it.
+const DEV = "dev";
 const A = {info: null, seq: 0, wseq: 0, timer: null, where: null, ok: {where: false, branch: false}, warned: false, busy: false};
 const addForm = () => $("#add form");
 const touch = () => matchMedia("(hover: none), (max-width: 760px)").matches;
@@ -609,12 +611,8 @@ async function openAdd() {
   $("#add").hidden = false;
   $(".add-text", f).focus();
   renderAdd();
-  try {
-    const d = await api("/api/projects/folders");
-    $("[name=root]", f).innerHTML = d.roots.map((r) => `<option ${r === "Projects" ? "selected" : ""}>${esc(r)}</option>`).join("")
-      || `<option value="">No folders</option>`;
-    whereChanged();
-  } catch (e) { $(".add-status", f).textContent = "Can't reach idle-code: " + errText(e); }
+  branchChanged(false);
+  whereChanged();
 }
 function closeAdd() { if (!A.busy) $("#add").hidden = true; }
 
@@ -656,43 +654,51 @@ function renderAdd() {
 }
 
 // The buttons' words and the Create / Add button follow what's confirmed.
+const branchOf = () => $("[name=branch]", addForm()).value.trim() || DEV;
 function syncAdd() {
-  const f = addForm(), i = A.info, w = A.where, branch = $("[name=branch]", f).value.trim();
-  const needWhere = !(i?.kind === "existing" && i.found);
+  const f = addForm(), i = A.info, w = A.where, branch = branchOf();
+  const needWhere = !(i?.kind === "existing" && i.found), isNew = i?.kind === "new";
   const pw = $("[data-pick=where]", f), pb = $("[data-pick=branch]", f);
-  const whereIsNew = w && !w.exists && $("[name=path]", f).value.trim();
-  pw.innerHTML = (A.ok.where ? I.check : "") + (whereIsNew ? "Create path" : "Select path");
+  pw.innerHTML = (A.ok.where ? I.check : "") + (w?.root && !w.exists ? "Create path" : "Select path");
   pw.classList.toggle("on", A.ok.where);
-  pw.disabled = !w || !!w.in_repo || !!w.error;
+  pw.disabled = !w?.root || !!w.in_repo || !!w.error;
   const known = (i?.branches || []).includes(branch);
+  const branchBad = /[\s~^:?*\[\\]|\.\.|^[-/]|\/$|\.lock$/.test(branch);
+  pb.hidden = isNew;                     // a brand-new repo: its branch is made with it, nothing to confirm
   pb.innerHTML = (A.ok.branch ? I.check : "") + (known ? "Select branch" : "Create branch");
   pb.classList.toggle("on", A.ok.branch);
-  pb.disabled = !branch || /[\s~^:?*\[\\]|\.\.|^[-/]|\/$|\.lock$/.test(branch);
-  $(".add-go", f).disabled = A.busy || !i?.kind || !!i.error || i.looking || (needWhere && !A.ok.where) || !A.ok.branch;
+  pb.disabled = branchBad;
+  $(".add-go", f).disabled = A.busy || !i?.kind || !!i.error || i.looking || (needWhere && !A.ok.where)
+    || (isNew ? branchBad : !A.ok.branch);
 }
 
 // --- the type-ahead boxes ---
+// options: names, or for Where {name, repo} (folders shown name/, like zsh; repos faded: a project can't go in one)
 function taShow(field, typed, rest, options, base, list) {
   const f = addForm(), box = $(`.field.${field}`, f);
   $(".ghost", box).innerHTML = rest ? `<span class="typed">${esc(typed)}</span>${esc(rest)}` : "";
   const opts = $(".opts", box);
   opts.hidden = !list || !options.length;
-  opts.innerHTML = options.map((o) => `<button type="button" class="opt" data-take="${esc(base + o)}" data-field="${field}">${esc(o)}</button>`).join("");
+  opts.innerHTML = options.map((o) => {
+    const name = o.name ?? o, slash = field === "where" ? "/" : "";
+    return `<button type="button" class="opt${o.repo ? " repo" : ""}" data-take="${esc(base + name + slash)}" data-field="${field}"`
+      + `${o.repo ? ' title="A repo: a project can\'t go inside it"' : ""}>${esc(name + slash)}</button>`;
+  }).join("");
 }
 const commonStart = (xs) => xs.reduce((a, b) => { let n = 0; while (n < a.length && n < b.length && a[n].toLowerCase() === b[n].toLowerCase()) n++; return a.slice(0, n); });
 
 async function whereChanged(list = touch()) {
-  const f = addForm(), root = $("[name=root]", f).value, path = $("[name=path]", f).value, seq = ++A.wseq;
+  const f = addForm(), path = $("[name=path]", f).value, seq = ++A.wseq;
   A.ok.where = false; unwarn();
-  if (!root) { A.where = null; return syncAdd(); }
   let w;
-  try { w = await api(`/api/projects/complete?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`); }
+  try { w = await api(`/api/projects/complete?path=${encodeURIComponent(path)}`); }
   catch (e) { w = {error: errText(e), options: [], base: ""}; }
   if (seq !== A.wseq) return;          // typed on since
   A.where = w;
-  const prefix = path.slice(w.base.length);
-  const one = w.options.length === 1 && w.options[0].toLowerCase() !== prefix.toLowerCase() ? w.options[0] : "";
-  taShow("where", path, one ? one.slice(prefix.length) + "/" : "", w.options, w.base, list && (!!path || w.options.length > 0));
+  const prefix = path.trimStart().replace(/^~?\/+/, "").slice(w.base.length);
+  const one = w.options.length === 1 ? w.options[0].name : "";
+  const rest = one && one.toLowerCase().startsWith(prefix.toLowerCase()) ? one.slice(prefix.length) + "/" : "";
+  taShow("where", path, rest, w.options, w.base, list && w.options.length > 0);
   const note = w.error || (w.in_repo ? `That's inside the repo ${w.in_repo}` : "");
   const box = $(".field.where .opts", f);
   if (note) { box.hidden = false; box.innerHTML = `<span class="note">${esc(note)}</span>`; }
@@ -704,7 +710,8 @@ function branchChanged(list = touch()) {
   A.ok.branch = false; unwarn();
   const options = all.filter((b) => b.toLowerCase().startsWith(typed.toLowerCase()) && b !== typed);
   const one = options.length === 1 ? options[0] : "";
-  taShow("branch", typed, one ? one.slice(typed.length) : "", options, "", list && options.length > 0);
+  // Empty: grey dev, which is what it means (Tab takes it).
+  taShow("branch", typed, !typed ? DEV : one ? one.slice(typed.length) : "", options, "", list && options.length > 0);
   syncAdd();
 }
 
@@ -714,10 +721,10 @@ function taComplete(input) {
   if (field === "where") {
     const w = A.where, path = input.value;
     if (!w || !w.options.length) return false;
-    const prefix = path.slice(w.base.length);
-    if (w.options.length === 1) input.value = w.base + w.options[0] + "/";
+    const prefix = path.trimStart().replace(/^~?\/+/, "").slice(w.base.length);
+    if (w.options.length === 1) input.value = w.base + w.options[0].name + "/";
     else {
-      const common = commonStart(w.options);
+      const common = commonStart(w.options.map((o) => o.name));
       if (common.length > prefix.length) input.value = w.base + common;
       else { taShow("where", path, "", w.options, w.base, true); return true; }
     }
@@ -725,6 +732,7 @@ function taComplete(input) {
     return true;
   }
   const typed = input.value.trim(), options = (A.info?.branches || []).filter((b) => b.toLowerCase().startsWith(typed.toLowerCase()) && b !== typed);
+  if (!typed) { input.value = DEV; branchChanged(false); return true; }
   if (!options.length) return false;
   if (options.length === 1) input.value = options[0];
   else {
@@ -747,7 +755,7 @@ function unwarn() {
 
 function addBody(confirm) {
   const f = addForm(), v = (n) => $(`[name=${n}]`, f);
-  return {text: v("text").value.trim(), root: v("root").value, path: v("path").value.trim(), branch: v("branch").value.trim(),
+  return {text: v("text").value.trim(), where: v("path").value.trim(), branch: branchOf(),
     main: v("main").value, private: !$("[data-vis=public]", f).classList.contains("on"), push: v("push").checked,
     hide_secrets: v("hide_secrets").checked, look_over: v("look_over").checked, confirm};
 }
@@ -791,7 +799,6 @@ document.addEventListener("input", (e) => {
 });
 document.addEventListener("change", (e) => {
   if (!e.target.closest?.("#add")) return;
-  if (e.target.name === "root") { $("[name=path]", addForm()).value = ""; return whereChanged(); }
   unwarn();
 });
 document.addEventListener("keydown", (e) => {
@@ -859,7 +866,7 @@ document.addEventListener("click", async (e) => {
   }
   if (el("[data-take]")) {
     const b = el("[data-take]"), input = $(b.dataset.field === "where" ? "[name=path]" : "[name=branch]", addForm());
-    input.value = b.dataset.take + (b.dataset.field === "where" ? "/" : "");
+    input.value = b.dataset.take;
     input.focus();
     return b.dataset.field === "where" ? whereChanged() : branchChanged(false);
   }

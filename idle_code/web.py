@@ -47,6 +47,7 @@ class NewProject(BaseModel):
     text: str
     root: str = "Projects"
     path: str = ""
+    where: str = ""
     branch: str = "dev"
     main: str = ""
     private: bool = True
@@ -117,19 +118,14 @@ def create_app(engine: Engine) -> FastAPI:
         return {"ok": True}
 
     # --- ＋: adding a project (SPEC.md §12) ---
-    @app.get("/api/projects/folders")
-    def folders():
-        ok, why = projects_admin.gh_ready()
-        return {"roots": list(projects_admin.roots(cfg)), "gh": ok, "gh_problem": why}
-
     @app.get("/api/projects/lookup")
     def lookup(q: str = ""):
         return projects_admin.lookup(cfg, q)
 
     @app.get("/api/projects/complete")
-    def complete(root: str, path: str = ""):
+    def complete(path: str = ""):
         try:
-            return projects_admin.complete(cfg, root, path)
+            return projects_admin.complete(cfg, path)
         except projects_admin.Refused as e:
             raise HTTPException(400, str(e))
 

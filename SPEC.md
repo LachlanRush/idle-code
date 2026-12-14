@@ -328,11 +328,14 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
     branch, Push to GitHub, Hide secrets from Claude, Start with a look-over chat (a first Plan chat: how to run, test
     and deploy it, what it needs installed). A repo with uncommitted changes is refused (they'd end up in idle-code's
     first commit), as is one that's already a project.
-  - **Where**: a dropdown of the three folders, and a path inside it that works like a terminal: the only match shows in
-    grey and Tab (or →) takes it; with several, Tab goes as far as they agree, then lists them to pick. The phone (no
-    Tab) lists them as I type. Folders that are repos aren't offered. Its button says **Select path** or **Create
-    path**. **Work on** is the same kind of box over the repo's branches, with **Select branch** / **Create branch**.
-    Enter in either box presses its button. Both buttons must be pressed (again, after any change) before Create / Add.
+  - **Where**: one blank box, a path that starts at one of the three folders (`Projects/COMP3000`) and works like zsh:
+    the only match shows in grey and Tab (or →) takes it, with a `/`; with several, Tab goes as far as they agree, then
+    lists them (`name/`) to pick; Tab in the empty box lists the three folders. The phone (no Tab) lists them as I
+    type. Repos are listed, faded: a project can't go inside one. Nothing outside the three folders can be picked. Its
+    button says **Select path** or **Create path**. **Work on** is the same kind of box over the repo's branches; empty,
+    it shows a grey `dev` and means dev. For an existing repo it has **Select branch** / **Create branch**; a new
+    project's has no button (the repo is new, so its branch is nothing to confirm). Enter in a box presses its button.
+    Each button must be pressed (again, after any change) before Create / Add.
   - **Create / Add** first lists what will change in git or on GitHub ("Create branch dev from main in thing and push
     it to GitHub", "Switch ~/… from main to dev", "Create a private GitHub repo …"), with Back / Go ahead; new folders
     aren't listed, and with nothing to list it goes straight ahead. Nothing at all is made before that. If a step

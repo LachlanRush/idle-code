@@ -92,23 +92,28 @@ def test_path_box_completes_like_a_terminal(env):
     cfg, home, *_ = env
     for d in ("COMP3000", "COMP3100", "Maths", ".hidden"):
         (home / "University" / d).mkdir()
-    sh(home / "University" / "Maths", "git", "init", "-q")          # a repo: not somewhere to put one
-    r = pa.complete(cfg, "University", "COMP")
-    assert r["options"] == ["COMP3000", "COMP3100"] and not r["exists"]
-    assert pa.complete(cfg, "University", "comp30")["options"] == ["COMP3000"]
-    assert pa.complete(cfg, "University", "")["options"] == ["COMP3000", "COMP3100"]
-    r = pa.complete(cfg, "University", "COMP3000/")
-    assert r["exists"] and r["base"] == "COMP3000/" and r["options"] == []
-    assert pa.complete(cfg, "University", "Maths/sub")["in_repo"]
-    with pytest.raises(pa.Refused):
-        pa.complete(cfg, "University", "../Projects")
-    with pytest.raises(pa.Refused):
-        pa.complete(cfg, "Downloads", "")
+    sh(home / "University" / "Maths", "git", "init", "-q")          # a repo: listed, but marked
+    names = lambda r: [o["name"] for o in r["options"]]
+    assert names(pa.complete(cfg, "")) == ["Projects", "TomorrowLabs", "University"]     # Tab in the empty box
+    r = pa.complete(cfg, "u")
+    assert names(r) == ["University"] and r["root"] is None and not r["exists"]
+    r = pa.complete(cfg, "University/COMP")
+    assert names(r) == ["COMP3000", "COMP3100"] and r["base"] == "University/" and not r["exists"]
+    assert names(pa.complete(cfg, "university/comp30")) == ["COMP3000"]
+    assert pa.complete(cfg, "~/University/")["options"] == [
+        {"name": n, "repo": n == "Maths"} for n in ("COMP3000", "COMP3100", "Maths")]
+    r = pa.complete(cfg, "University/COMP3000/")
+    assert r["exists"] and r["base"] == "University/COMP3000/" and r["options"] == [] and r["root"] == "University"
+    assert pa.complete(cfg, "University/Maths/sub")["in_repo"]
+    assert pa.split_where(cfg, "~/university/COMP3000/") == ("University", "COMP3000/")
+    for bad in ("University/../Projects", "Downloads/", "/etc/"):
+        with pytest.raises(pa.Refused):
+            pa.complete(cfg, bad)
 
 
 def test_new_project(env):
     cfg, home, github, calls = env
-    req = pa.Request(text="Assignment 2", root="University", path="COMP3000", branch="dev", private=True)
+    req = pa.Request(text="Assignment 2", where="University/COMP3000/", branch="dev", private=True)
     pl = pa.plan(cfg, req)
     assert pl.warnings == ["Create a private GitHub repo assignment-2 on your account, and push main and dev to it"]
     assert not (home / "University" / "COMP3000").exists()           # nothing made by checking

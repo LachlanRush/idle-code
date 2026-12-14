@@ -140,25 +140,42 @@ def resolve(cfg: Config, root: str, path: str) -> tuple[Path, Path]:
     return r, r.joinpath(*parts) if parts else r
 
 
-def complete(cfg: Config, root: str, path: str) -> dict:
-    """The path box, like a terminal: the subfolders that could follow what's typed, and whether it exists yet."""
+def split_where(cfg: Config, where: str) -> tuple[str, str]:
+    """The path box, e.g. "Projects/COMP3000" → ("Projects", "COMP3000"). It starts at one of the folders (any case;
+    a leading ~/ is allowed), and nothing outside them can be picked."""
+    w = where.strip()
+    w = w[2:] if w.startswith("~/") else w.lstrip("/")
+    first, _, rest = w.partition("/")
+    names = {n.lower(): n for n in roots(cfg)}
+    if first.lower() not in names:
+        raise Refused(f"Start with one of {', '.join(f'{n}/' for n in roots(cfg)) or 'the configured folders'}")
+    return names[first.lower()], rest
+
+
+def complete(cfg: Config, where: str) -> dict:
+    """The path box, like a terminal: what could follow what's typed (the folders first, then the folders inside
+    them, repos included but marked), whether it exists yet, and whether it's inside a repo."""
+    typed = where.lstrip()
+    typed = typed[2:] if typed.startswith("~/") else typed.lstrip("/")
+    if "/" not in typed:                    # still on the folder itself
+        options = [{"name": n, "repo": False} for n in roots(cfg) if n.lower().startswith(typed.lower())]
+        return {"base": "", "options": options, "exists": False, "in_repo": None, "root": None}
+    root, path = split_where(cfg, typed)
     r, _ = resolve(cfg, root, path)
-    typed = path.lstrip("/")
-    head, _, prefix = typed.rpartition("/")
+    head, _, prefix = path.rpartition("/")
     _, parent = resolve(cfg, root, head)
     options = []
     if parent.is_dir():
         try:
             for d in sorted(parent.iterdir(), key=lambda x: x.name.lower()):
-                if d.is_dir() and not d.name.startswith(".") and d.name.lower().startswith(prefix.lower()) \
-                        and not is_repo(d):
-                    options.append(d.name)
+                if d.is_dir() and not d.name.startswith(".") and d.name.lower().startswith(prefix.lower()):
+                    options.append({"name": d.name, "repo": is_repo(d)})
         except OSError:
             pass
-    _, full = resolve(cfg, root, typed)
+    _, full = resolve(cfg, root, path)
     repo = in_repo(full, r)
-    return {"base": head + "/" if head else "", "options": options[:50], "exists": full.is_dir(),
-            "in_repo": show(repo) if repo else None}
+    return {"base": root + "/" + (head + "/" if head else ""), "options": options[:80], "exists": full.is_dir(),
+            "in_repo": show(repo) if repo else None, "root": root}
 
 
 def find_repo(cfg: Config, url: str) -> Path | None:
@@ -329,6 +346,7 @@ class Request:
     text: str                       # a name, or a GitHub link
     root: str = "Projects"          # one of the configured folders, by name
     path: str = ""                  # a folder inside it ("" = the folder itself)
+    where: str = ""                 # or both as the path box has them, e.g. "Projects/COMP3000" (used when given)
     branch: str = "dev"             # the branch idle-code works on
     main: str = ""                  # existing repo: its main branch ("" = detected)
     private: bool = True            # new project: its GitHub repo
@@ -351,6 +369,10 @@ class Plan:
     warnings: list[str] = field(default_factory=list)
 
 
+def where_of(cfg: Config, req: Request) -> tuple[str, str]:
+    return split_where(cfg, req.where) if req.where.strip() else (req.root, req.path)
+
+
 def valid_branch(name: str) -> bool:
     return bool(name) and git(Path("/"), "check-ref-format", "--branch", name, timeout=10).returncode == 0
 
@@ -366,7 +388,7 @@ def plan(cfg: Config, req: Request) -> Plan:
     if not valid_branch(branch):
         raise Refused(f"{branch!r} can't be a branch name")
     if info["kind"] == "new":
-        r, folder = resolve(cfg, req.root, req.path)
+        r, folder = resolve(cfg, *where_of(cfg, req))
         dest = folder / name
         if dest.exists():
             raise Refused(f"{show(dest)} already exists")
@@ -385,7 +407,7 @@ def plan(cfg: Config, req: Request) -> Plan:
     if info["found"]:
         dest, clone = Path(info["path"]), False
     else:
-        r, folder = resolve(cfg, req.root, req.path)
+        r, folder = resolve(cfg, *where_of(cfg, req))
         dest, clone = folder / name, True
         if dest.exists():
             raise Refused(f"{show(dest)} already exists")
