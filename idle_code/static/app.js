@@ -315,8 +315,8 @@ function render() {
 
   $("#open-count").textContent = p.answered.length || "";
   $("#wait-count").textContent = p.pending.length || "";
-  $("#open-list").innerHTML = p.answered.map((x) => item(x, sel, seenQueued.has(x.id))).join("") || `<div class="empty-list">Nothing needs you</div>`;
-  $("#wait-list").innerHTML = p.pending.map((x) => item(x, sel, seenOpen.has(x.id))).join("") || `<div class="empty-list">Nothing queued</div>`;
+  $("#open-list").innerHTML = p.answered.map((x) => item(x, sel, seenQueued.has(x.id))).join("");
+  $("#wait-list").innerHTML = p.pending.map((x) => item(x, sel, seenOpen.has(x.id))).join("");
   seenOpen = new Set(p.answered.map((x) => x.id));
   seenQueued = new Set(p.pending.map((x) => x.id));
 
