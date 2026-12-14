@@ -6,6 +6,7 @@
 port = 8780
 hosts = ["127.0.0.1", "100.68.159.86"]   # localhost and this PC's Tailscale address only
 reports = "idle-code"     # Report (in a chat's + menu) lodges a ticket here, with that conversation and its run logs
+folders = ["~/Projects", "~/TomorrowLabs", "~/University"]   # ＋ (next to the tabs) puts new projects in these, and looks for existing repos in them
 
 [schedule]
 night_start = "22:00"     # builds run in the night window, or straight away when marked Now

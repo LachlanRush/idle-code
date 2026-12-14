@@ -40,7 +40,8 @@ Out (unless I ask):
 
 ## 3. Concepts
 
-- **Project**: a git repository plus its settings (§10). Shown as a tab; I order the tabs by priority.
+- **Project**: a git repository plus its settings (§10). Shown as a tab; I order the tabs by priority. Added from the
+  page with ＋ (§12): a new one, or an existing GitHub repo.
 - **Ticket**: one message from me (text, attachments, and the page/track context if it came from a feedback box, or
   the conversation it's about if it's a report).
 - **Thread**: a ticket and the replies I send in its chat (and review comments on it). It has one Claude session, one
@@ -203,6 +204,20 @@ tokens, Claude's cost estimate, duration, outcome.
 | Secret paths (never readable) | `.env`, `secrets/`, `data/.env` |
 | Priority | order of tabs |
 
+**Adding a project** (＋ next to the tabs, §12) writes these settings itself, appended to config.toml, and the tab
+appears without a restart. It never adds deploy, check, release or a feedback box: those I add by hand. What it sets:
+- the repository path: `<folder>/<path>/<name>` for a new one or a clone, where folder is one of `[server] folders`
+  (Projects, TomorrowLabs, University); an existing repo found on this PC stays where it is;
+- the main branch (a new repo's `main`; an existing one's `main`, else `master`, else its default; never renamed) and
+  the branch to work on (`dev` by default; made from main if it doesn't exist; if it *is* main, work lands on main and
+  the review list is only a checklist);
+- its own container network, like every project: `idle-<name>` on bridge `idl-<short>` (the name's initials, unused
+  by any project, bridge or volume), the next free `10.201.N.0/24`. The firewall's `idl-*` rules cover it: internet
+  open, home network and tailnet blocked, no exceptions, no "for Claude" secrets;
+- hidden from Claude: `.env`, `secrets/` and `.venv`, plus any other `.env*` file or `secrets` folder found in an existing
+  repo (not `.env.example` and the like). Optional for existing repos (on by default);
+- `push = false` when "Push to GitHub" was off for an existing repo: its commits stay on this PC.
+
 ## 11. Safety
 
 Set up and tested on 2026-12-11 (§13). The idea: each project gets its own container, which is Claude's machine for
@@ -274,8 +289,29 @@ The idle-code page is reachable only over Tailscale.
 
 Three panes, like a chat app. The address says what's open (`#/project/id`), so the phone's back button works.
 
-- Top bar: a tab per project, in my priority order (‹ › moves the current one; the tab shows how many are open), and
-  Review (greyed out when there's nothing to check). No usage line, no keyboard hints, no header over the chat.
+- Top bar: a tab per project, in my priority order (‹ › moves the current one; the tab shows how many are open), ＋
+  (add a project), and Review (greyed out when there's nothing to check). No usage line, no keyboard hints, no header
+  over the chat.
+- **＋ Add a project**: one box, "Name or GitHub link". The form grows to fit what's typed:
+  - a **name** is a new project (tidied: lower case, dashes for spaces). Where, Work on, and its GitHub repo:
+    Private (default) or Public. It always gets a GitHub repo (`gh` on this PC), with main and the work branch pushed.
+    The tab starts empty.
+  - a **link** is an existing repo. idle-code looks for it on this PC first: git keeps each repo's links in
+    `.git/config` and nothing indexes them, so it opens every repo under the three folders (4 levels down, skipping
+    `node_modules` and the like) and compares links, whatever their form (https, ssh, `.git`, case). Found: "Found on
+    this PC at …", worked on there, and Where is hidden. Not found: cloned into Where. Options, defaults ticked: Main
+    branch, Push to GitHub, Hide secrets from Claude, Start with a look-over chat (a first Plan chat: how to run, test
+    and deploy it, what it needs installed). A repo with uncommitted changes is refused (they'd end up in idle-code's
+    first commit), as is one that's already a project.
+  - **Where**: a dropdown of the three folders, and a path inside it that works like a terminal: the only match shows in
+    grey and Tab (or →) takes it; with several, Tab goes as far as they agree, then lists them to pick. The phone (no
+    Tab) lists them as I type. Folders that are repos aren't offered. Its button says **Select path** or **Create
+    path**. **Work on** is the same kind of box over the repo's branches, with **Select branch** / **Create branch**.
+    Enter in either box presses its button. Both buttons must be pressed (again, after any change) before Create / Add.
+  - **Create / Add** first lists what will change in git or on GitHub ("Create branch dev from main in thing and push
+    it to GitHub", "Switch ~/… from main to dev", "Create a private GitHub repo …"), with Back / Go ahead; new folders
+    aren't listed, and with nothing to list it goes straight ahead. Nothing at all is made before that. If a step
+    fails, what was done on this PC is undone (a GitHub repo already made is left, and said so).
 - **Open** (left): tickets waiting on me. Each shows its **title** (the main idea, at most 5 words, set by sorting) and
   the first lines of what Claude is asking. **+ New** opens an empty chat: "What's next for <project>?", with no Plan / Build
   switch: sorting decides. While it's sorted the new ticket sits in Open ("Checking…"). A question, an idea or

@@ -258,7 +258,8 @@ function render() {
   $("#projects").innerHTML = board.projects.map((q) => `<button class="proj ${q.slug === slug ? "on" : ""}" data-tab="${esc(q.slug)}">
       ${esc(q.slug)}${q.answered.length ? `<span class="badge">${q.answered.length}</span>` : ""}</button>`).join("")
     + (slugs.length > 1 ? `<button class="move" data-dir="-1" ${i ? "" : "disabled"} title="Higher priority">${I.left}</button>
-      <button class="move" data-dir="1" ${i < slugs.length - 1 ? "" : "disabled"} title="Lower priority">${I.right}</button>` : "");
+      <button class="move" data-dir="1" ${i < slugs.length - 1 ? "" : "disabled"} title="Lower priority">${I.right}</button>` : "")
+    + `<button class="move add-proj" data-add title="Add a project">${I.plus}</button>`;
   if (!p) { $("#open-list").innerHTML = `<div class="empty-list">No projects</div>`; return; }
 
   const t = findThread(p, sel);
@@ -358,6 +359,221 @@ async function sendReport() {
   finally { btn.disabled = false; }
 }
 
+// ---------- ＋: add a project ----------
+// One box: a name means a new project, a GitHub link an existing repo (found on this PC, or downloaded). The form
+// grows to fit. Where and Work on are type-ahead boxes like a terminal (grey = the only match, Tab takes it; Tab with
+// several lists them; the phone, with no Tab, lists them as you type), each confirmed with its button. Create / Add
+// first shows what will change in git or on GitHub, then does it.
+const A = {info: null, seq: 0, wseq: 0, timer: null, where: null, ok: {where: false, branch: false}, warned: false, busy: false};
+const addForm = () => $("#add form");
+const touch = () => matchMedia("(hover: none), (max-width: 760px)").matches;
+const errText = (e) => { try { return JSON.parse(e.message).detail || e.message; } catch { return e.message; } };
+
+async function openAdd() {
+  const f = addForm();
+  f.reset(); f.dataset.kind = "";
+  Object.assign(A, {info: null, where: null, ok: {where: false, branch: false}, warned: false, busy: false});
+  $("#add").hidden = false;
+  $(".add-text", f).focus();
+  renderAdd();
+  try {
+    const d = await api("/api/projects/folders");
+    $("[name=root]", f).innerHTML = d.roots.map((r) => `<option ${r === "Projects" ? "selected" : ""}>${esc(r)}</option>`).join("")
+      || `<option value="">No folders</option>`;
+    whereChanged();
+  } catch (e) { $(".add-status", f).textContent = "Can't reach idle-code: " + errText(e); }
+}
+function closeAdd() { if (!A.busy) $("#add").hidden = true; }
+
+function lookupSoon() {
+  clearTimeout(A.timer);
+  const text = $(".add-text", addForm()).value.trim(), seq = ++A.seq;
+  unwarn();
+  if (!text) { A.info = null; return renderAdd(); }
+  const link = /^(https?:\/\/|ssh:\/\/|git@|(www\.)?github\.com\/)/i.test(text);
+  if (link) { A.info = {kind: "existing", looking: true}; renderAdd(); }
+  A.timer = setTimeout(async () => {
+    let info;
+    try { info = await api(`/api/projects/lookup?q=${encodeURIComponent(text)}`); } catch (e) { info = {error: errText(e)}; }
+    if (seq !== A.seq) return;           // something newer was typed meanwhile
+    A.info = info;
+    if (info.branches) { A.ok.branch = false; branchChanged(); }
+    renderAdd();
+  }, link ? 450 : 150);
+}
+
+function renderAdd() {
+  const f = addForm(), i = A.info, st = $(".add-status", f);
+  const kind = i && !i.looking && !i.error ? i.kind : "";
+  f.dataset.kind = kind || "";
+  st.className = "add-status" + (i?.error ? " bad" : "");
+  st.innerHTML = !i ? "" : i.looking ? `<span class="spark">✳</span>Looking for it on this PC…`
+    : i.error ? esc(i.error)
+    : i.kind === "new" ? `New project <b>${esc(i.name)}</b>`
+    : i.found ? `${I.check}Found on this PC at <b>${esc(i.found)}</b>, so it's worked on there`
+    : `Not on this PC yet: <b>${esc(i.name)}</b> is downloaded into the folder you pick`;
+  $(".add-more", f).hidden = !kind;
+  $(".field.where", f).hidden = !!(kind === "existing" && i.found);
+  if (kind === "existing") {
+    const main = $("[name=main]", f), keep = main.value;
+    main.innerHTML = (i.branches || []).map((b) => `<option ${b === (keep && i.branches.includes(keep) ? keep : i.main) ? "selected" : ""}>${esc(b)}</option>`).join("");
+  }
+  $(".add-go", f).textContent = A.warned ? "Go ahead" : kind === "existing" ? "Add" : "Create";
+  syncAdd();
+}
+
+// The buttons' words and the Create / Add button follow what's confirmed.
+function syncAdd() {
+  const f = addForm(), i = A.info, w = A.where, branch = $("[name=branch]", f).value.trim();
+  const needWhere = !(i?.kind === "existing" && i.found);
+  const pw = $("[data-pick=where]", f), pb = $("[data-pick=branch]", f);
+  const whereIsNew = w && !w.exists && $("[name=path]", f).value.trim();
+  pw.innerHTML = (A.ok.where ? I.check : "") + (whereIsNew ? "Create path" : "Select path");
+  pw.classList.toggle("on", A.ok.where);
+  pw.disabled = !w || !!w.in_repo || !!w.error;
+  const known = (i?.branches || []).includes(branch);
+  pb.innerHTML = (A.ok.branch ? I.check : "") + (known ? "Select branch" : "Create branch");
+  pb.classList.toggle("on", A.ok.branch);
+  pb.disabled = !branch || /[\s~^:?*\[\\]|\.\.|^[-/]|\/$|\.lock$/.test(branch);
+  $(".add-go", f).disabled = A.busy || !i?.kind || !!i.error || i.looking || (needWhere && !A.ok.where) || !A.ok.branch;
+}
+
+// --- the type-ahead boxes ---
+function taShow(field, typed, rest, options, base, list) {
+  const f = addForm(), box = $(`.field.${field}`, f);
+  $(".ghost", box).innerHTML = rest ? `<span class="typed">${esc(typed)}</span>${esc(rest)}` : "";
+  const opts = $(".opts", box);
+  opts.hidden = !list || !options.length;
+  opts.innerHTML = options.map((o) => `<button type="button" class="opt" data-take="${esc(base + o)}" data-field="${field}">${esc(o)}</button>`).join("");
+}
+const commonStart = (xs) => xs.reduce((a, b) => { let n = 0; while (n < a.length && n < b.length && a[n].toLowerCase() === b[n].toLowerCase()) n++; return a.slice(0, n); });
+
+async function whereChanged(list = touch()) {
+  const f = addForm(), root = $("[name=root]", f).value, path = $("[name=path]", f).value, seq = ++A.wseq;
+  A.ok.where = false; unwarn();
+  if (!root) { A.where = null; return syncAdd(); }
+  let w;
+  try { w = await api(`/api/projects/complete?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`); }
+  catch (e) { w = {error: errText(e), options: [], base: ""}; }
+  if (seq !== A.wseq) return;          // typed on since
+  A.where = w;
+  const prefix = path.slice(w.base.length);
+  const one = w.options.length === 1 && w.options[0].toLowerCase() !== prefix.toLowerCase() ? w.options[0] : "";
+  taShow("where", path, one ? one.slice(prefix.length) + "/" : "", w.options, w.base, list && (!!path || w.options.length > 0));
+  const note = w.error || (w.in_repo ? `That's inside the repo ${w.in_repo}` : "");
+  const box = $(".field.where .opts", f);
+  if (note) { box.hidden = false; box.innerHTML = `<span class="note">${esc(note)}</span>`; }
+  syncAdd();
+}
+
+function branchChanged(list = touch()) {
+  const f = addForm(), typed = $("[name=branch]", f).value.trim(), all = A.info?.branches || [];
+  A.ok.branch = false; unwarn();
+  const options = all.filter((b) => b.toLowerCase().startsWith(typed.toLowerCase()) && b !== typed);
+  const one = options.length === 1 ? options[0] : "";
+  taShow("branch", typed, one ? one.slice(typed.length) : "", options, "", list && options.length > 0);
+  syncAdd();
+}
+
+// Tab (or → at the end): take the grey part; with several matches, go as far as they agree and list them.
+function taComplete(input) {
+  const field = input.name === "path" ? "where" : "branch", f = addForm();
+  if (field === "where") {
+    const w = A.where, path = input.value;
+    if (!w || !w.options.length) return false;
+    const prefix = path.slice(w.base.length);
+    if (w.options.length === 1) input.value = w.base + w.options[0] + "/";
+    else {
+      const common = commonStart(w.options);
+      if (common.length > prefix.length) input.value = w.base + common;
+      else { taShow("where", path, "", w.options, w.base, true); return true; }
+    }
+    whereChanged(false);
+    return true;
+  }
+  const typed = input.value.trim(), options = (A.info?.branches || []).filter((b) => b.toLowerCase().startsWith(typed.toLowerCase()) && b !== typed);
+  if (!options.length) return false;
+  if (options.length === 1) input.value = options[0];
+  else {
+    const common = commonStart(options);
+    if (common.length > typed.length) input.value = common;
+    else { taShow("branch", typed, "", options, "", true); return true; }
+  }
+  branchChanged(false);
+  $(".field.branch .opts", f).hidden = options.length === 1;
+  return true;
+}
+
+function unwarn() {
+  if (!A.warned) return;
+  A.warned = false;
+  const f = addForm();
+  $(".warn", f).hidden = true; $("[data-add-back]", f).hidden = true;
+  $(".add-go", f).textContent = A.info?.kind === "existing" ? "Add" : "Create";
+}
+
+function addBody(confirm) {
+  const f = addForm(), v = (n) => $(`[name=${n}]`, f);
+  return {text: v("text").value.trim(), root: v("root").value, path: v("path").value.trim(), branch: v("branch").value.trim(),
+    main: v("main").value, private: !$("[data-vis=public]", f).classList.contains("on"), push: v("push").checked,
+    hide_secrets: v("hide_secrets").checked, look_over: v("look_over").checked, confirm};
+}
+
+// Create / Add: first what it will change (if anything), then, on Go ahead, do it.
+async function submitAdd() {
+  const f = addForm(), go_ = $(".add-go", f), err = $(".add-error", f);
+  if (go_.disabled) return;
+  err.textContent = "";
+  A.busy = true; syncAdd();
+  try {
+    if (!A.warned) {
+      const {warnings} = await post("/api/projects", addBody(false));
+      if (warnings.length) {
+        A.warned = true;
+        $(".warn ul", f).innerHTML = warnings.map((w) => `<li>${esc(w)}</li>`).join("");
+        $(".warn", f).hidden = false; $("[data-add-back]", f).hidden = false;
+        go_.textContent = "Go ahead";
+        return;
+      }
+    }
+    go_.textContent = A.info.kind === "existing" ? "Adding…" : "Creating…";
+    const r = await post("/api/projects", addBody(true));
+    A.busy = false; closeAdd();
+    await loadBoard();
+    go(r.slug, r.thread ?? undefined);
+  } catch (e) {
+    err.textContent = errText(e);
+    if (A.warned) unwarn();
+    else go_.textContent = A.info?.kind === "existing" ? "Add" : "Create";
+  } finally { A.busy = false; syncAdd(); }
+}
+
+document.addEventListener("input", (e) => {
+  if (!e.target.closest?.("#add")) return;
+  const n = e.target.name;
+  if (n === "text") return lookupSoon();
+  if (n === "path") return whereChanged();
+  if (n === "branch") return branchChanged();
+  unwarn();
+});
+document.addEventListener("change", (e) => {
+  if (!e.target.closest?.("#add")) return;
+  if (e.target.name === "root") { $("[name=path]", addForm()).value = ""; return whereChanged(); }
+  unwarn();
+});
+document.addEventListener("keydown", (e) => {
+  const input = e.target;
+  if (!input.closest?.("#add .ta")) return;
+  const atEnd = input.selectionStart === input.value.length;
+  if ((e.key === "Tab" && !e.shiftKey) || (e.key === "ArrowRight" && atEnd)) {
+    if (taComplete(input)) e.preventDefault();
+  } else if (e.key === "Enter") {        // Enter in a box presses its button
+    e.preventDefault();
+    const pick = $(".pick", input.closest(".field"));
+    if (!pick.disabled) pick.click();
+  }
+});
+
 // ---------- events ----------
 document.addEventListener("keydown", (e) => {
   const ta = e.target;
@@ -386,6 +602,27 @@ document.addEventListener("click", async (e) => {
   if (el("[data-pick-files]")) return $("input[type=file]", el(".plus-wrap")).click();
   if (el("[data-report]")) return openReport();
   if (el("[data-report-cancel]") || e.target.id === "report") return closeReport();
+  if (el("[data-add]")) return openAdd();
+  if (el("[data-add-cancel]") || e.target.id === "add") return closeAdd();
+  if (el("[data-add-back]")) { unwarn(); return; }
+  if (el("[data-pick]")) {
+    const which = el("[data-pick]").dataset.pick;
+    A.ok[which] = true; unwarn();
+    $(`.field.${which} .opts`, addForm()).hidden = true;
+    return syncAdd();
+  }
+  if (el("[data-take]")) {
+    const b = el("[data-take]"), input = $(b.dataset.field === "where" ? "[name=path]" : "[name=branch]", addForm());
+    input.value = b.dataset.take + (b.dataset.field === "where" ? "/" : "");
+    input.focus();
+    return b.dataset.field === "where" ? whereChanged() : branchChanged(false);
+  }
+  if (el("[data-vis]")) {
+    const seg = el(".vis");
+    seg.querySelectorAll("button").forEach((x) => x.classList.toggle("on", x === el("[data-vis]")));
+    seg.classList.toggle("build", el("[data-vis]").dataset.vis === "public");
+    return unwarn();
+  }
   if (el("[data-tab]")) return go(el("[data-tab]").dataset.tab);
   if (el(".move")) {
     const slugs = board.projects.map((p) => p.slug), i = slugs.indexOf(slug), j = i + +el(".move").dataset.dir;
@@ -423,7 +660,7 @@ document.addEventListener("click", async (e) => {
   if (pt && el(".no")) { const f = $("form", pt); f.hidden = false; $("input", f).focus(); return; }
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { closeMenus(); closeReport(); }
+  if (e.key === "Escape") { closeMenus(); closeReport(); closeAdd(); }
   if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && e.target.closest?.("#report")) { e.preventDefault(); sendReport(); }
   if ((e.key === "Enter" || e.key === " ") && e.target.matches?.("[data-open]")) { e.preventDefault(); e.target.click(); }
 });
@@ -432,6 +669,7 @@ document.addEventListener("submit", async (e) => {
   e.preventDefault();
   if (e.target.closest("#dock")) return send(false);
   if (e.target.closest("#report")) return sendReport();
+  if (e.target.closest("#add")) return submitAdd();
   const pt = e.target.closest(".point");
   if (!pt) return;
   const text = $("input", e.target).value.trim();

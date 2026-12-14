@@ -36,6 +36,8 @@ def commit(p: Project, thread_id: int, title: str, summary: str) -> str:
 
 
 def push(p: Project, branch: str) -> tuple[bool, str]:
+    if not p.push:                                  # added with "Push to GitHub" off: commits stay on this PC
+        return True, ""
     r = git(p, "push", "-q", "origin", branch, check=False)
     return r.returncode == 0, r.stderr
 
@@ -87,10 +89,20 @@ def deploy(p: Project, sha: str) -> tuple[bool, str]:
     return True, ""
 
 
+def release(p: Project, cwd: Path) -> str:
+    env = {**os.environ, "IDLE_PROJECT_PATH": str(p.path)}
+    r = subprocess.run(["bash", "-c", p.release.replace("{idle}", str(REPO))], cwd=cwd,
+                       capture_output=True, text=True, env=env, timeout=1800)
+    return (r.stdout + r.stderr)[-3000:]
+
+
 def to_main(p: Project, shas: list[tuple[int, str]]) -> tuple[list[int], dict[int, str], str]:
     """Cherry-pick (thread, sha) pairs onto main, in order, in a temporary worktree; push; run the release.
 
     Returns the threads moved, the threads that couldn't be (with why), and the release output."""
+    if p.dev_branch == p.main_branch:                   # worked on straight on main: already there, nothing to copy
+        moved = list(dict.fromkeys(t for t, _ in shas))
+        return moved, {}, release(p, p.path) if p.release else ""
     tmp = Path(tempfile.mkdtemp(prefix="idle-main-"))
     moved, held = [], {}
     try:
@@ -117,15 +129,12 @@ def to_main(p: Project, shas: list[tuple[int, str]]) -> tuple[list[int], dict[in
                 moved.append(thread_id)
         release_out = ""
         if moved:
-            r = git(tmp, "push", "-q", "origin", f"HEAD:{p.main_branch}", check=False)
-            if r.returncode != 0:
+            r = git(tmp, "push", "-q", "origin", f"HEAD:{p.main_branch}", check=False) if p.push else None
+            if r and r.returncode != 0:
                 git(tmp, "reset", "-q", "--hard", f"origin/{p.main_branch}", check=False)
                 return [], {t: "push to main failed: " + r.stderr for t in moved}, ""
             if p.release:
-                env = {**os.environ, "IDLE_PROJECT_PATH": str(p.path)}
-                r = subprocess.run(["bash", "-c", p.release.replace("{idle}", str(REPO))], cwd=tmp,
-                                   capture_output=True, text=True, env=env, timeout=1800)
-                release_out = (r.stdout + r.stderr)[-3000:]
+                release_out = release(p, tmp)
         return moved, held, release_out
     finally:
         git(p, "worktree", "remove", "--force", str(tmp), check=False)

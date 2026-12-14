@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import budget, claude, db, gitops
+from . import budget, claude, db, gitops, projects_admin
 from .config import DATA_DIR, REPO, Config, Project
 
 log = logging.getLogger("idle-code")
@@ -43,6 +43,10 @@ BUILD_NOW = ("This is a build run now (not Plan): make the change, verify it, an
              "your instructions, with all four keys: ask, reply, finished, review_point.\n\n")
 PLAN_NOW = ("This is a Plan run now (not a build): answer or plan, read-only, and end with the Plan JSON block from "
             "your instructions (ask, reply). Don't apologise for not building: I switch to Build when I'm ready.\n\n")
+LOOK_OVER = ("This project has just been added to idle-code. Look it over and tell me: how to run it and test it, what "
+             "it needs installed in its container (anything system-level goes in .idle/Dockerfile when we build), "
+             "anything that needs tidying before you can work on it, and how it could be deployed. Don't change "
+             "anything yet.")
 STATE_WORDS = {"waiting": "open, waiting on me", "discussing": "open, being answered", "queued": "queued to build",
                "building": "building now", "triage": "just arrived", "done": "done"}
 
@@ -82,6 +86,7 @@ class Engine:
         self.busy: set[str] = set()           # loops in the middle of a step
         self.stopping = False                 # restarting onto a new version: no new steps
         self.state_lock = threading.Lock()
+        self.project_lock = threading.Lock()  # one project added at a time
 
     # --- lifecycle --------------------------------------------------------------------------------------------------
 
@@ -543,6 +548,23 @@ class Engine:
         files = [(f"thread-{t['id']}.md", report_transcript(t).encode())] + report_logs(t)
         return self.new_ticket(self.cfg.reports, f"Report on {ref} \"{t['title'] or 'untitled'}\": {text}",
                                {"report_of": ref}, files)
+
+    def add_project(self, req: projects_admin.Request, confirm: bool) -> dict:
+        """＋ next to the tabs: check the form (what would change in git or on GitHub), or do it. The project's tab
+        appears straight away: it's added to the running settings as well as to config.toml."""
+        with self.project_lock:
+            if not confirm:
+                return {"warnings": projects_admin.plan(self.cfg, req).warnings}
+            p = projects_admin.create(self.cfg, req)
+            self.cfg.projects = {**self.cfg.projects, p.slug: p}     # a new dict: loops reading the old one carry on
+            db.init([p.slug])
+        tid = None
+        if projects_admin.is_link(req.text) and req.look_over:    # an existing repo: a first Plan chat about it
+            tid = db.new_thread(p.slug, state="discussing", title="Look over the project")
+            db.update_thread(tid, mode="ask", ask="How to run, test and deploy it, and what it needs")
+            db.add_message(tid, "me", LOOK_OVER)
+            self.chat_wake.set()
+        return {"slug": p.slug, "thread": tid, "path": projects_admin.show(p.path)}
 
     def close(self, thread_id: int) -> None:
         """Resolve (ask mode) or ✕: off the board, nothing to build."""

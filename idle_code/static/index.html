@@ -64,6 +64,56 @@
     </div>
   </section>
 
+  <!-- ＋ next to the tabs: one box for a name (a new project) or a GitHub link (an existing repo); the rest follows. -->
+  <section id="add" class="sheet" hidden>
+    <div class="sheet-panel small">
+      <div class="sheet-head">
+        <div><div class="sheet-title">Add a project</div><div class="meta">A name for a new one, or a GitHub link for one that exists.</div></div>
+        <button class="icon-btn" data-add-cancel title="Cancel"><svg viewBox="0 0 20 20"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button>
+      </div>
+      <form class="add-form" autocomplete="off" data-kind="">
+        <input type="text" name="text" class="add-text" placeholder="Name or GitHub link" spellcheck="false" autocapitalize="off">
+        <div class="add-status"></div>
+        <div class="add-more" hidden>
+          <div class="field where">
+            <label>Where</label>
+            <div class="row">
+              <select name="root"></select>
+              <div class="ta"><span class="ghost"></span><input type="text" name="path" placeholder="folder (optional)" spellcheck="false" autocapitalize="off"></div>
+              <button type="button" class="btn ghost pick" data-pick="where">Select path</button>
+            </div>
+            <div class="opts" hidden></div>
+          </div>
+          <div class="field branch">
+            <label>Work on</label>
+            <div class="row">
+              <div class="ta"><span class="ghost"></span><input type="text" name="branch" value="dev" spellcheck="false" autocapitalize="off"></div>
+              <button type="button" class="btn ghost pick" data-pick="branch">Select branch</button>
+            </div>
+            <div class="opts" hidden></div>
+          </div>
+          <div class="field existing-only">
+            <label>Main branch</label>
+            <div class="row"><select name="main"></select></div>
+          </div>
+          <div class="field new-only">
+            <label>GitHub repo</label>
+            <div class="row"><div class="seg vis"><button type="button" data-vis="private" class="on">Private</button><button type="button" data-vis="public">Public</button></div></div>
+          </div>
+          <div class="checks existing-only">
+            <label><input type="checkbox" name="push" checked><span>Push to GitHub</span></label>
+            <label><input type="checkbox" name="hide_secrets" checked><span>Hide secrets from Claude <span class="meta">(.env files, secrets folders)</span></span></label>
+            <label><input type="checkbox" name="look_over" checked><span>Start with a look-over chat <span class="meta">(how to run, test and deploy it)</span></span></label>
+          </div>
+          <div class="warn" hidden><div class="warn-title">This will:</div><ul></ul></div>
+          <div class="add-bar"><span class="add-error"></span>
+            <button type="button" class="btn ghost" data-add-back hidden>Back</button>
+            <button type="submit" class="btn primary add-go" disabled>Create</button></div>
+        </div>
+      </form>
+    </div>
+  </section>
+
   <script src="/static/app.js"></script>
 </body>
 </html>

@@ -9,7 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import budget, db
+from . import budget, db, projects_admin
 from .engine import VERSION, Engine, attachments_dir
 
 STATIC = Path(__file__).parent / "static"
@@ -30,6 +30,20 @@ class BuildIt(BaseModel):
 
 class Comment(BaseModel):
     text: str
+
+
+class NewProject(BaseModel):
+    """＋ next to the tabs. confirm=false: check it and say what it would change; true: do it."""
+    text: str
+    root: str = "Projects"
+    path: str = ""
+    branch: str = "dev"
+    main: str = ""
+    private: bool = True
+    push: bool = True
+    hide_secrets: bool = True
+    look_over: bool = True
+    confirm: bool = False
 
 
 def create_app(engine: Engine) -> FastAPI:
@@ -82,6 +96,31 @@ def create_app(engine: Engine) -> FastAPI:
     def set_order(body: Order):
         db.set_project_order([s for s in body.slugs if s in cfg.projects])
         return {"ok": True}
+
+    # --- ＋: adding a project (SPEC.md §12) ---
+    @app.get("/api/projects/folders")
+    def folders():
+        ok, why = projects_admin.gh_ready()
+        return {"roots": list(projects_admin.roots(cfg)), "gh": ok, "gh_problem": why}
+
+    @app.get("/api/projects/lookup")
+    def lookup(q: str = ""):
+        return projects_admin.lookup(cfg, q)
+
+    @app.get("/api/projects/complete")
+    def complete(root: str, path: str = ""):
+        try:
+            return projects_admin.complete(cfg, root, path)
+        except projects_admin.Refused as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/projects")
+    def add_project(body: NewProject):
+        req = projects_admin.Request(**body.model_dump(exclude={"confirm"}))
+        try:
+            return engine.add_project(req, body.confirm)
+        except projects_admin.Refused as e:
+            raise HTTPException(400, str(e))
 
     @app.post("/api/tickets")
     async def new_ticket(project: str = Form(...), text: str = Form(...), context: str = Form(""), now: bool = Form(False),

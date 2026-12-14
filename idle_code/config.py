@@ -9,6 +9,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 HOME_DIR = Path(os.environ.get("IDLE_CODE_HOME", "~/.config/idle-code")).expanduser()
 DATA_DIR = Path(os.environ.get("IDLE_CODE_DATA", "~/.local/share/idle-code")).expanduser()
+FOLDERS = ("~/Projects", "~/TomorrowLabs", "~/University")   # ＋ on the page: where projects go, and where repos are looked for
 
 
 @dataclass
@@ -26,6 +27,7 @@ class Project:
     check: str = ""
     release: str = ""
     feedback: dict = field(default_factory=dict)   # the app's feedback box: {url, token = key in the project's .env}
+    push: bool = True                              # push dev (and main in a review session) to origin
 
     @property
     def env_file(self) -> Path:
@@ -47,6 +49,7 @@ class Config:
     container: dict
     projects: dict[str, Project]
     reports: str = "idle-code"                  # the project that gets reports on conversations (Report in the + menu)
+    folders: list[str] = field(default_factory=lambda: list(FOLDERS))   # where ＋ puts and looks for repos
 
     @property
     def token_file(self) -> Path:
@@ -71,4 +74,5 @@ def load(path: Path | None = None) -> Config:
         reading_max_age_s=b.get("reading_max_age_s", 300),
         models=raw["models"], effort=raw.get("effort", {}), container=raw["container"], projects=projects,
         reports=raw["server"].get("reports", "idle-code"),
+        folders=list(raw["server"].get("folders", FOLDERS)),
     )
