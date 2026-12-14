@@ -835,6 +835,10 @@ def test_unread_until_the_chat_is_seen(setup):
     tid = e.new_ticket("demo", "why is it red?")
     assert not item()["unread"]                            # only my words so far
     db.add_message(tid, "claude", "Because app.txt says so.")
+    for state in ("triage", "discussing", "queued", "building"):
+        db.update_thread(tid, state=state)
+        assert not item()["unread"]                        # not until it's answered and waiting on me
+    db.update_thread(tid, state="waiting")
     assert item()["unread"]
     upto = item()["messages"][-1]["id"]
     assert c.post(f"/api/threads/{tid}/read", json={"upto": upto}).json() == {"ok": True}

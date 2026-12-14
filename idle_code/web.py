@@ -92,8 +92,10 @@ def create_app(engine: Engine) -> FastAPI:
                 can_edit = editable(t, msgs)
                 item = {**{k: t[k] for k in ("id", "title", "ask", "mode", "state", "now", "resume", "created_at", "updated_at")},
                         "running": t["id"] in engine.running,      # Stop works on it
-                        # Claude (or idle-code) said something I haven't seen yet: a blue dot.
-                        "unread": any(m["author"] != "me" and m["id"] > t["read_upto"] for m in msgs),
+                        # Answered and waiting on me, with something from Claude (or idle-code) I haven't seen yet: a blue
+                        # dot. Never while it's queued, being checked or still thinking.
+                        "unread": t["state"] == "waiting"
+                                  and any(m["author"] != "me" and m["id"] > t["read_upto"] for m in msgs),
                         "messages": [{**{k: m[k] for k in ("id", "author", "text", "details", "attachments", "created_at")},
                                       "editable": m["id"] in can_edit} for m in msgs]}
                 # A new ticket is read in Open (most become chats); one submitted for build is checked in Queued,
