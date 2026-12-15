@@ -21,6 +21,8 @@ done
 for d in secrets; do
   [ -d "$PROJECT/$d" ] && MASKS+=(--mount type=tmpfs,destination=/work/$d)
 done
+# git is read-only: Claude can't commit; idle-code does.
+[ -d "$PROJECT/.git" ] && MASKS+=(-v "$PROJECT/.git":/work/.git:ro)
 
 export CLAUDE_CODE_OAUTH_TOKEN="$(tr -d '\n' < ~/.config/idle-code/claude-token)"
 probe() {  # the account's usage, from a one-word run

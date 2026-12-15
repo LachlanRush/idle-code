@@ -1154,3 +1154,119 @@ def test_next_build_held_back_by_the_budget_says_why_on_the_page(setup, monkeypa
     assert items[tid]["budget_wait"] == {"id": tid, "why": "today's share of the week is used up", "at": 1234.0}
     db.update_thread(tid, state="waiting")                    # nothing to build: no longer held
     assert not e.build_step() and e.budget_wait == {}
+
+
+def test_build_that_commits_itself_is_still_committed_pushed_and_deployed(setup, monkeypatch):
+    """music-hunter #28 (#71): the build ran git commit itself, so idle-code saw nothing to commit and never deployed.
+    Its commits are folded back into idle-code's one commit, which is recorded, pushed and deployed."""
+    e, repo, origin, script = setup
+    deployed = []
+    monkeypatch.setattr(engine.gitops, "deploy", lambda p, sha: (deployed.append(sha), (True, ""))[1])
+    tid = e.new_ticket("demo", "make it blue", now=True)
+    script.append({"kind": "triage", "data": {"kind": "build", "title": "Blue"}})
+    e.chat_step()
+    before = sh(repo, "git", "rev-parse", "HEAD")
+
+    def edit(r):
+        (r / "app.txt").write_text("colour = blue\n")
+        sh(r, "git", "-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qam", "my own commit")
+    script.append({"kind": "build", "edit": edit,
+                   "data": {"reply": "Blue.", "finished": True, "review_point": "It looks blue"}})
+    e.build_step()
+    t = db.thread(tid)
+    assert (t["state"], t["review_state"]) == ("done", "open")
+    assert sh(repo, "git", "log", "--format=%s", f"{before}..HEAD").splitlines() == [f"#{tid} Blue"]
+    assert sh(origin, "git", "show", "dev:app.txt") == "colour = blue"
+    sha = sh(repo, "git", "rev-parse", "--short", "HEAD")
+    assert [c["sha"] for c in db.commits("thread_id = ?", (tid,))] == [sha] and deployed == [sha]
+
+
+def test_a_fix_after_a_failed_deploy_keeps_the_first_commit(setup, monkeypatch):
+    """After idle-code's own commit, the fold-back starts from it: the deploy fix is a second commit, not merged in."""
+    e, repo, origin, script = setup
+    results = [(False, "pi push failed"), (True, "")]
+    monkeypatch.setattr(engine.gitops, "deploy", lambda p, sha: results.pop(0))
+    tid = e.new_ticket("demo", "make it blue", now=True)
+    script.append({"kind": "triage", "data": {"kind": "build", "title": "Blue"}})
+    e.chat_step()
+    script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
+                   "data": {"reply": "Blue.", "finished": True, "review_point": None}})
+    script.append({"kind": "build", "edit": lambda r: (r / "fix.txt").write_text("fixed\n"),
+                   "data": {"reply": "Fixed the deploy.", "finished": True, "review_point": None}})
+    e.build_step()
+    assert db.thread(tid)["state"] == "done"
+    assert len(db.commits("thread_id = ?", (tid,))) == 2
+    assert sh(repo, "git", "log", "-2", "--format=%s").splitlines() == [f"#{tid} Blue"] * 2
+
+
+def test_a_long_build_reply_is_shortened_once(setup):
+    e, repo, origin, script = setup
+    tid = e.new_ticket("demo", "make it blue", now=True)
+    script.append({"kind": "triage", "data": {"kind": "build", "title": "Blue"}})
+    e.chat_step()
+    long = "word " * 400
+
+    def edit(r):
+        (r / "app.txt").write_text("colour = blue\n")
+        e.add_message(tid, "and make it bold too")                     # arrives mid-run
+    script.append({"kind": "build", "edit": edit, "data": {"reply": long, "finished": True, "review_point": None}})
+    script.append({"kind": "build", "check": lambda pr: assert_in("Your reply is 400 words", pr),
+                   "data": {"reply": "Now blue.", "finished": True, "review_point": None}})
+    e.build_step()
+    assert not script
+    assert [m["text"] for m in db.messages(tid) if m["author"] == "claude"] == ["Now blue."]
+    assert sh(repo, "git", "log", "-1", "--format=%b").startswith("Now blue.")
+    t = db.thread(tid)
+    assert t["state"] == "queued"                                       # the shortening didn't swallow my addition
+    assert [m["text"] for m in db.unseen_messages(tid)] == ["and make it bold too"]
+
+    script.append({"kind": "build", "data": {"reply": "Bold.", "finished": True}})   # 250 words or fewer: kept
+    e.build_step()
+    assert not script and db.messages(tid)[-1]["text"] == "Bold."
+
+
+def test_a_long_reply_stays_if_shortening_fails(setup):
+    e, repo, origin, script = setup
+    tid = e.new_ticket("demo", "what's the colour?", now=True)
+    script.append({"kind": "triage", "data": {"kind": "build", "title": "Colour"}})
+    e.chat_step()
+    long = "word " * 300
+    script.append({"kind": "build", "data": {"reply": long, "finished": True}})
+    script.append({"kind": "build", "killed": True, "data": {}})
+    e.build_step()
+    assert db.messages(tid)[-1]["text"] == long.strip()
+
+
+def test_missed_build_is_recorded_and_deployed_once(setup, monkeypatch):
+    e, repo, origin, script = setup
+    deployed = []
+    monkeypatch.setattr(engine.gitops, "deploy", lambda p, sha: (deployed.append(sha), (True, ""))[1])
+    tid = e.new_ticket("demo", "fix the songs")
+    db.update_thread(tid, state="waiting", review_point="Songs start at the set tempo")
+    (repo / "app.txt").write_text("colour = blue\n")
+    sh(repo, "git", "commit", "-qam", "self-committed")
+    sha = sh(repo, "git", "rev-parse", "--short", "HEAD")
+
+    e.deploy_missed_build(thread_id=tid, project="demo", sha=sha, background=False)
+    t = db.thread(tid)
+    assert (t["state"], t["review_state"]) == ("done", "open")
+    assert [c["sha"] for c in db.commits("thread_id = ?", (tid,))] == [sha] and deployed == [sha]
+    assert sh(origin, "git", "show", "dev:app.txt") == "colour = blue"
+    assert "now on the Pi" in db.messages(tid)[-1]["text"]
+    e.deploy_missed_build(thread_id=tid, project="demo", sha=sha, background=False)
+    assert deployed == [sha]                                            # once only
+
+    e.deploy_missed_build(thread_id=tid, project="demo", sha="deadbee", background=False)   # unknown commit: skipped
+    e.deploy_missed_build()                                             # no music-hunter here: nothing
+    assert deployed == [sha]
+
+
+def test_builds_get_git_read_only(tmp_path):
+    from idle_code import config as cfgmod
+    cfg = cfgmod.load(cfgmod.REPO / "config.example.toml")
+    (tmp_path / ".git").mkdir()
+    p = cfgmod.Project(slug="demo", short="dm", path=tmp_path, network="none")
+    mount = f"{tmp_path}/.git:/work/.git:ro"
+    assert mount in claude.docker_args(cfg, p, "n", "img", tmp_path, readonly=False, hardware=True, attachments=None)
+    assert mount not in claude.docker_args(cfg, p, "n", "img", tmp_path, readonly=True, hardware=False,
+                                           attachments=None)

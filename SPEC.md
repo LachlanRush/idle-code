@@ -150,7 +150,12 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
      the deploy actually runs (for music-hunter: `pi code` says pushed code, not "failed"). If not, the build isn't
      finished and Claude carries on fixing it;
   3. closes the thread (Claude's reply is kept with it); any review point goes on the review list.
-- Claude never pushes, deploys or releases; idle-code does all of those itself (§11).
+- Claude never commits, pushes, deploys or releases; idle-code does all of those itself (§11). In a build `.git` is
+  mounted read-only, so commits fail. Should one get through anyway, idle-code undoes it (`git reset --soft` to where
+  the build started) and commits, pushes and deploys the work as usual: a self-committed build once went undeployed
+  (music-hunter #28, #71).
+- **Reply length:** about 150 words, 250 at most (prompts/build.md). A longer reply is sent back to the same session
+  once to be rewritten shorter; if that fails, the original stays.
 
 ## 8. Review session
 
@@ -279,6 +284,7 @@ that. The walls are outside the container, where Claude can't change them.
   as environment variables. Claude can see them.
 - **For idle-code only:** anything that can push, deploy, release, or control something (git credentials,
   music-hunter's worker token, the Home Assistant token, the Android signing key). Never in the container.
+- The project's `.git` is read-only in builds (Plan and sorting see all of /work read-only).
 - The project's secret files (`.env`, `secrets/`) are not mounted. If a ticket needs a new secret, Claude asks
   for it and I add it to one of the two lists.
 

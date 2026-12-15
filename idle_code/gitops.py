@@ -26,6 +26,23 @@ def has_changes(p: Project) -> bool:
     return bool(git(p, "status", "--porcelain").stdout.strip())
 
 
+def head(p: Project) -> str:
+    return git(p, "rev-parse", "HEAD", check=False).stdout.strip()
+
+
+def undo_commits(p: Project, start: str) -> bool:
+    """A build committed itself (git is read-only in its container, so only if that ever fails): its commits become
+    uncommitted changes again, for idle-code to commit, push and deploy as usual. False if HEAD didn't move on from
+    start (nothing to undo, or history went somewhere else, which is left alone)."""
+    now = head(p)
+    if not start or now == start:
+        return False
+    if git(p, "merge-base", "--is-ancestor", start, now, check=False).returncode != 0:
+        return False
+    git(p, "reset", "-q", "--soft", start)
+    return True
+
+
 def commit(p: Project, thread_id: int, title: str, summary: str) -> str:
     git(p, "add", "-A")
     msg = f"#{thread_id} {title}".strip()

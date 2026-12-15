@@ -43,6 +43,10 @@ BUILD_NOW = ("This is a build run now (not Plan): make the change, verify it, an
              "your instructions, with all five keys: ask, reply, finished, then, review_point.\n\n")
 PLAN_NOW = ("This is a Plan run now (not a build): answer or plan, read-only, and end with the Plan JSON block from "
             "your instructions (ask, reply). Don't apologise for not building: I switch to Build when I'm ready.\n\n")
+REPLY_WORDS_MAX = 250        # a build's reply over this is sent back once to be shortened (build.md asks for ~150)
+SHORTEN = ("Your reply is {n} words: too long for me to read on my phone. Rewrite it in about 150 words: what's "
+           "different for me, anything I need to do, one line per side fix, nothing else. Change no files. End with "
+           "the same JSON block, with the new reply and the other keys as before.\n\n")
 STOPPED_NOTE = ("I stopped your last build part-way. The work it had done is back in /work: carry on from it, taking "
                 "my new messages into account.\n\n")
 # Projects I've asked to remove: taken out of config.toml once, the next time the service starts (a project added again
@@ -146,8 +150,57 @@ class Engine:
                 log.info("removed project %s%s", slug, f" from {where}" if where else "")
             db.kv_set(f"removed:{slug}", "1")
 
+    def deploy_missed_build(self, thread_id: int = 28, project: str = "music-hunter", sha: str = "1834590",
+                            background: bool = True) -> None:
+        """Once: music-hunter #28's build committed itself, so it was never recorded, deployed or put on Review (#71).
+        Record it, put its review point on the list, and deploy dev to the Pi."""
+        key = f"missed-build:{project}#{thread_id}"
+        if db.kv_get(key) or project not in self.cfg.projects:
+            return
+        t, p = db.thread(thread_id), self.project(project)
+        if not p.path.is_dir():
+            return
+        full = gitops.git(p, "rev-parse", "-q", "--verify", f"{sha}^{{commit}}", check=False).stdout.strip()
+        if (not t or t["project"] != project or not full or gitops.git(
+                p, "merge-base", "--is-ancestor", full, p.dev_branch, check=False).returncode != 0):
+            db.kv_set(key, "skipped")
+            return
+        if not db.commits("thread_id = ?", (thread_id,)):
+            db.add_commit(thread_id, project, full[:7])
+            fields = {"review_state": "open"} if t["review_point"] and not t["review_state"] else {}
+            if t["state"] == "waiting":
+                fields["state"] = "done"
+            if fields:
+                db.update_thread(thread_id, **fields)
+
+        def go():
+            try:
+                deploy()
+            except Exception:
+                log.exception("deploying %s #%s failed", project, thread_id)
+
+        def deploy():
+            with self.lock:                   # not during a build's git work
+                gitops.ensure_dev(p)
+                head = gitops.git(p, "rev-parse", "--short", "HEAD").stdout.strip()
+                pushed, err = gitops.push(p, p.dev_branch)
+                if not pushed:
+                    log.warning("push of %s failed: %s", p.dev_branch, err[:300])
+                ok, out = gitops.deploy(p, head)
+                db.add_message(thread_id, "idle", f"This change is now on the Pi ({head})." if ok else
+                               f"Deploying this change failed; it goes out with the next build.\n\n{out[-1500:]}")
+                db.kv_set(key, "deployed" if ok else "failed")
+        if background:
+            threading.Thread(target=go, daemon=True, name="deploy-missed").start()
+        else:
+            go()
+
     def start(self) -> None:
         self.drop_removed_projects()
+        try:
+            self.deploy_missed_build()
+        except Exception:
+            log.exception("deploying music-hunter #28 failed")
         self.recover()
         self.report_rollback()
         for name, step, wake, idle_s in (("chat", self.chat_dispatch, self.chat_wake, 30),
@@ -593,6 +646,7 @@ class Engine:
             gitops.unstash(p, t["id"])
             db.update_thread(t["id"], stashed=0)
         db.update_thread(t["id"], state="building")
+        start = gitops.head(p)               # what idle-code's commit of this build goes on top of
 
         if t["resume"]:
             msgs = db.unseen_messages(t["id"])
@@ -610,6 +664,8 @@ class Engine:
         r = self._build_run(t, p, prompt)
 
         while True:
+            if gitops.undo_commits(p, start):   # it committed itself: idle-code commits, pushes and deploys it instead
+                log.warning("#%s committed in its run; its commits are folded into idle-code's", t["id"])
             if r.auth_failed and not r.stopped:   # the login was refused: back in Queued until it's renewed
                 worked = r.started_work or gitops.has_changes(p)
                 db.update_thread(t["id"], state="queued", **({"resume": 1} if worked else {}))
@@ -637,6 +693,9 @@ class Engine:
             t = db.thread(t["id"])
             reply = (d.get("reply") or d.get("summary") or claude.without_json(r.text)).strip()[:4000] or "(no reply)"
             details = ""
+            if len(reply.split()) > REPLY_WORDS_MAX:
+                reply = self._shorten(t, p, reply)
+                gitops.undo_commits(p, start)
             if d.get("finished") is False:                    # it needs my decision: park the work so far
                 stashed = gitops.stash(p, t["id"])
                 db.add_message(t["id"], "claude", reply, details=details)
@@ -648,6 +707,7 @@ class Engine:
                 self._finish(t, reply, d.get("review_point"), changed=False, details=details, plan=plan)
                 return
             sha = gitops.commit(p, t["id"], t["title"], reply)
+            start = gitops.head(p)
             db.add_commit(t["id"], p.slug, sha)
             pushed, err = gitops.push(p, p.dev_branch)
             if not pushed:
@@ -667,7 +727,19 @@ class Engine:
             r = self._build_run(t, p, "Your change is committed, but deploying it failed. Fix the cause in /work "
                                       "(idle-code commits and deploys again when you finish).\n\n" + out)
 
-    def _build_run(self, t: dict, p: Project, prompt: str) -> claude.Result:
+    def _shorten(self, t: dict, p: Project, reply: str) -> str:
+        """A build's reply over the limit: the same session rewrites it once. The original stays if that fails."""
+        n = len(reply.split())
+        self.status["build"] = f"shortening #{t['id']}'s reply ({p.slug})"
+        r = self._build_run(t, p, SHORTEN.format(n=n), mark_seen=False)   # my messages since still get their own run
+        if r.ok and not r.stopped:
+            short = ((r.data or {}).get("reply") or "").strip()[:4000]
+            if short and len(short.split()) < n:
+                return short
+        log.warning("#%s: couldn't shorten its %s-word reply", t["id"], n)
+        return reply
+
+    def _build_run(self, t: dict, p: Project, prompt: str, mark_seen: bool = True) -> claude.Result:
         system = prompt_file("build.md")
         if p.notes:
             system += "\n\n## About this project\n" + p.notes
@@ -686,7 +758,8 @@ class Engine:
         if r.timed_out and timeout < full:
             r.night_cut = True
             r.error = f"the night ended at {self.cfg.night_end}"
-        db.mark_seen(t["id"], up_to=given)
+        if mark_seen:
+            db.mark_seen(t["id"], up_to=given)
         if r.session_id:
             db.update_thread(t["id"], session_id=r.session_id)
             t["session_id"] = r.session_id

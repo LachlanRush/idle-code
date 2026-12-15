@@ -169,6 +169,9 @@ def docker_args(cfg: Config, p: Project, name: str, image: str, run_dir: Path, *
     for d in p.hide_dirs:
         if (p.path / d).is_dir():
             args += ["--mount", f"type=tmpfs,destination=/work/{d}"]
+    if not readonly and (p.path / ".git").is_dir():
+        # git is read-only in a build: Claude can't commit, check out or reset; idle-code commits and deploys (§7)
+        args += ["-v", f"{p.path}/.git:/work/.git:ro"]
     for vol, dest in (("claude", "/home/claude/.claude"), ("cache", "/home/claude/.cache"), ("venv", "/home/claude/venv")):
         args += ["-v", f"idle-{p.short}-{vol}:{dest}"]
     args += ["-v", f"{run_dir}:/idle:ro"]
