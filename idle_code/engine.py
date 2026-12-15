@@ -85,6 +85,7 @@ class Engine:
         # Hitting the usage limit (account-wide) pauses everything until it resets; kept across a restart.
         self.chat_paused_until = self.builds_paused_until = float(db.kv_get("limit_until") or 0)
         self.backoff: dict[int, float] = {}
+        self.budget_wait: dict = {}            # the next build, held back by the budget: {id, why, at}
         self.status = {"chat": "idle", "build": "idle", "gate": ""}
         self.lock = threading.Lock()          # one review session at a time, and not during a build's git work
         self.feedback_wake = threading.Event()
@@ -479,18 +480,40 @@ class Engine:
         t = self.next_build()
         if not t:
             self.status["build"] = "idle"
+            self.budget_wait = {}
             return False
         p = self.project(t["project"])
         reading = budget.current(self.cfg, p)
         night = not t["now"]                    # started by the night window: it stays inside it
-        ok, why = budget.may_start(self.cfg, reading, db.first_reading_since(budget.day_start(self.cfg)), night=night)
+        base = db.first_reading_since(budget.day_start(self.cfg))
+        ok, why = budget.may_start(self.cfg, reading, base, night=night)
         self.status["gate"] = why
         if not ok:
+            self.budget_wait = self._budget_wait(t, reading, base, why)
             self.build_wake.wait(budget.retry_in(self.cfg, reading, night))
             return False
+        self.budget_wait = {}
         with self.lock:
             self.build(t)
         return True
+
+    def _limit_message(self, t: dict, until: float) -> str:
+        """A build cut off by the usage limit: when it really carries on. The reset may not be enough (today's share
+        used up, or a night build whose reset falls in the daytime or the night's last minutes)."""
+        at, why = budget.carries_on_at(self.cfg, db.last_reading(), db.first_reading_since(budget.day_start(self.cfg)),
+                                       night=not t["now"], after=until)
+        msg = "Usage limit reached: the build stopped before finishing. "
+        if at > until and why:
+            return msg + f"The limit resets at {fmt_time(until)}, but {why}, so it carries on at {fmt_time(at)}."
+        return msg + f"It carries on after the limit resets ({fmt_time(at)})."
+
+    def _budget_wait(self, t: dict, reading: dict | None, base: dict | None, why: str) -> dict:
+        """For the page: the next build, held back by the budget, says why and when it carries on."""
+        after = time.time()
+        if why.startswith("5-hour") and (reading or {}).get("five_resets"):
+            after = max(after, reading["five_resets"])
+        at, _ = budget.carries_on_at(self.cfg, reading, base, night=not t["now"], after=after)
+        return {"id": t["id"], "why": budget.plain(why), "at": at if reading else 0}     # 0: not known
 
     def build(self, t: dict) -> None:
         p = self.project(t["project"])
@@ -531,8 +554,7 @@ class Engine:
                 failed = not (r.limit_hit or r.night_cut)      # only real failures count towards deploy_attempts
                 db.update_thread(t["id"], state="queued", resume=1, attempts=t["attempts"] + failed,
                                  session_id=r.session_id or t["session_id"])
-                db.add_message(t["id"], "idle", "Usage limit reached: the build stopped before finishing. It carries "
-                               f"on after the limit resets ({fmt_time(until)})." if r.limit_hit else
+                db.add_message(t["id"], "idle", self._limit_message(t, until) if r.limit_hit else
                                f"Build stopped before finishing ({r.error[:300]}); it carries on next time.")
                 return
             d = r.data or {}

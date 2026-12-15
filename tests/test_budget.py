@@ -37,20 +37,32 @@ def test_used_today_without_base_is_zero():
     assert budget.used_today(r(0.1, 0.5), None) == 0
 
 
-# Pacing (#48): what's left of the week, less the reset day's daytime share, over the nights before the reset.
-# Monday 14 Dec 2026; the week resets Wednesday 16 Dec at 21:00.
+# Pacing (#48, #72): each day gets its 1/7 plus whatever earlier days didn't use: what's left of the week, less a
+# normal 1/7 for each later day before the reset (and the reset day's daytime). Monday 14 Dec 2026; the week resets
+# Wednesday 16 Dec at 21:00.
 MON_DAY = ts(2026, 12, 14, 8)
 WED_RESET = ts(2026, 12, 16, 21)
+SEVENTH = CFG.daily_share
 
 
 def wk(seven, resets=WED_RESET, five=0.0, five_resets=None):
     return {"five_hour": five, "seven_day": seven, "seven_resets": resets, "five_resets": five_resets}
 
 
-def test_allowance_shares_what_is_left_over_the_nights():
-    # 98 % − 27 % − 14.3 % kept for Wednesday daytime, over Monday's and Tuesday's nights
+def test_today_gets_what_the_later_days_dont_need():
+    # 98 % − 27 %, less 1/7 for Tuesday and 1/7 for Wednesday's daytime
     a = budget.allowance(CFG, 0.27, WED_RESET, MON_DAY)
-    assert abs(a - (0.98 - 0.27 - CFG.daily_share) / 2) < 1e-9 and 0.28 < a < 0.29
+    assert abs(a - (0.98 - 0.27 - 2 * SEVENTH)) < 1e-9 and 0.42 < a < 0.43
+
+
+def test_tuesday_gets_what_monday_left():
+    assert abs(budget.allowance(CFG, 0.60, WED_RESET, ts(2026, 12, 15, 8)) - (0.38 - SEVENTH)) < 1e-9
+
+
+def test_a_day_gets_at_least_a_seventh_while_any_is_left():
+    assert abs(budget.allowance(CFG, 0.80, WED_RESET, ts(2026, 12, 15, 8)) - SEVENTH) < 1e-9
+    assert abs(budget.allowance(CFG, 0.90, WED_RESET, ts(2026, 12, 15, 8)) - 0.08) < 1e-9    # only 8 % left
+    assert budget.allowance(CFG, 1.0, WED_RESET, ts(2026, 12, 15, 8)) == 0.0
 
 
 def test_reset_day_itself_gets_all_that_is_left():
@@ -59,24 +71,30 @@ def test_reset_day_itself_gets_all_that_is_left():
 
 def test_reset_in_the_night_keeps_no_daytime_share():
     resets = ts(2026, 12, 16, 23)                  # Wednesday's night starts at 22:00, before it: 3 nights
-    assert abs(budget.allowance(CFG, 0.27, resets, MON_DAY) - 0.71 / 3) < 1e-9
+    assert abs(budget.allowance(CFG, 0.27, resets, MON_DAY) - (0.71 - 2 * SEVENTH)) < 1e-9
 
 
 def test_without_a_reset_time_falls_back_to_the_daily_share():
     assert budget.allowance(CFG, 0.27, None, MON_DAY) == CFG.daily_share - CFG.buffer
 
 
-def test_new_week_during_the_day_is_shared_from_its_start():
+def test_new_week_during_the_day_starts_with_a_seventh():
     t = ts(2026, 12, 16, 22, 30)
     nxt = ts(2026, 12, 23, 21)
     a = budget.today_allowance(CFG, wk(0.01, nxt), wk(0.70, WED_RESET), t)
-    assert abs(a - (0.98 - CFG.daily_share) / 7) < 1e-9
+    assert abs(a - SEVENTH) < 1e-9
 
 
 def test_monday_night_may_use_far_more_than_a_seventh():
     t = ts(2026, 12, 14, 23)
-    assert budget.may_start(CFG, wk(0.50), wk(0.27), night=True, t=t)[0] is True     # 23 % used today
-    assert budget.may_start(CFG, wk(0.56), wk(0.27), night=True, t=t)[0] is False    # 29 % ≥ ~28.4 %
+    assert budget.may_start(CFG, wk(0.68), wk(0.27), night=True, t=t)[0] is True     # 41 % used today
+    assert budget.may_start(CFG, wk(0.70), wk(0.27), night=True, t=t)[0] is False    # 43 % ≥ ~42.4 %
+
+
+def test_build_cut_off_by_the_limit_carries_on_after_the_reset():
+    # #72: music-hunter #38 hit the 5-hour limit Monday night at 59 %, the day having started at 28 %
+    t = ts(2026, 12, 15, 1, 30)
+    assert budget.may_start(CFG, wk(0.59), wk(0.28), night=True, t=t)[0] is True
 
 
 def test_five_hour_window_past_night_end_is_capped():
@@ -117,3 +135,27 @@ def test_retry_when_only_the_five_hour_window_blocks():
     r_ = wk(0.30, five=0.95, five_resets=t + 1200)
     assert budget.retry_in(CFG, r_, True, t) == 1260
     assert budget.retry_in(CFG, wk(0.30), True, t) == 600
+
+
+def test_carries_on_after_the_reset_when_the_share_allows():
+    t, reset = ts(2026, 12, 14, 22, 39), ts(2026, 12, 15, 1, 21)
+    assert budget.carries_on_at(CFG, wk(0.59), wk(0.28), True, reset, t=t) == (reset, "")
+
+
+def test_share_used_up_carries_on_the_next_night():
+    t, reset = ts(2026, 12, 14, 22, 39), ts(2026, 12, 15, 1, 21)
+    at, why = budget.carries_on_at(CFG, wk(0.72), wk(0.28), True, reset, t=t)       # 44 % used of ~42 %
+    assert at == ts(2026, 12, 15, 22) and why == "today's share of the week is used up"
+    # a Now build carries on when the new budget day starts
+    assert budget.carries_on_at(CFG, wk(0.72), wk(0.28), False, reset, t=t) == (ts(2026, 12, 15, 8), why)
+
+
+def test_night_build_whose_reset_falls_in_the_daytime_waits_for_the_night():
+    t, reset = ts(2026, 12, 15, 7), ts(2026, 12, 15, 11)
+    at, why = budget.carries_on_at(CFG, wk(0.40), wk(0.30), True, reset, t=t)
+    assert at == ts(2026, 12, 15, 22) and why == "it's a night build"
+
+
+def test_plain_reasons():
+    assert budget.plain("today's share used (31.0% of the week, of 27.9%)") == "today's share of the week is used up"
+    assert budget.plain("5-hour window at 85% (limit 72%)") == "the 5-hour window is at 85%"

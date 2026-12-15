@@ -94,6 +94,9 @@ def create_app(engine: Engine) -> FastAPI:
                 item = {**{k: t[k] for k in ("id", "title", "ask", "mode", "state", "now", "resume", "created_at", "updated_at")},
                         "running": t["id"] in engine.running,      # Stop works on it
                         "limit_until": engine.held_until(t),       # held up by the usage limit until then (0: no)
+                        # the next build, held back by the budget: why, and when it carries on
+                        "budget_wait": (engine.budget_wait if engine.budget_wait.get("id") == t["id"]
+                                        and t["state"] == "queued" else None),
                         # Answered and waiting on me, with something from Claude (or idle-code) I haven't seen yet: a blue
                         # dot. Never while it's queued, being checked or still thinking.
                         "unread": t["state"] == "waiting"

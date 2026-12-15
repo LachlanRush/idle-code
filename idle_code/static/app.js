@@ -111,6 +111,11 @@ function whenText(at) {
   return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString("en-AU", { weekday: "short" })} ${time}`;
 }
 const limitText = (t) => `Usage limit reached · carries on at ${whenText(t.limit_until)}`;
+// The next build, held back by the budget: "Today's share of the week is used up · carries on at 10:00 pm".
+const budgetText = (t) => {
+  const why = t.budget_wait.why;
+  return `${why[0].toUpperCase()}${why.slice(1)}` + (t.budget_wait.at ? ` · carries on at ${whenText(t.budget_wait.at)}` : "");
+};
 // A tab's one dot: blue if anything's unread, else orange if anything's busy, else white if Open has something.
 function tabDot(q) {
   const all = [...q.answered, ...q.pending];
@@ -273,6 +278,7 @@ function syncDock(t) {
   const status = $(".dock-status", dock);
   status.innerHTML = t && notices[t.id] ? notices[t.id] : !waiting ? "" : t.limit_until ? `${I.pause}${esc(limitText(t))}`
     : t.state === "building" ? `<span class="spark">✳</span>Working on it`
+    : t.budget_wait ? `${t.now ? I.bolt : I.moon}${esc(budgetText(t))}${t.now ? "" : `<button class="link" data-now="${t.id}">Run now</button>`}`
     : t.now ? `${I.bolt}Runs next`
     : `${I.moon}Builds tonight<button class="link" data-now="${t.id}">Run now</button>`;
 }

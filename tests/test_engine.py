@@ -6,6 +6,8 @@ import pytest
 
 from idle_code import budget, claude, config, db, engine
 
+REAL_MAY_START = budget.may_start
+
 
 def sh(cwd, *cmd):
     return subprocess.run(cmd, cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
@@ -1116,3 +1118,39 @@ def test_build_stopped_by_the_usage_limit_says_when_it_carries_on(setup, monkeyp
     t = db.thread(tid)
     assert t["state"] == "queued" and t["resume"] == 1 and t["attempts"] == 0
     assert "Usage limit reached" in db.messages(tid)[-1]["text"] and e.limit_until() == resets + 60
+
+
+
+def test_limit_message_says_when_the_share_lets_it_carry_on(setup, monkeypatch):
+    """#72: a night build cut off by the limit with today's share used up says it carries on the next night, not at
+    the reset; with share left, at the reset."""
+    import datetime as _dt
+    e, repo, origin, script = setup
+    monkeypatch.setattr(budget, "may_start", REAL_MAY_START)
+    at = lambda *a: _dt.datetime(*a).astimezone().timestamp()
+    now, reset, week = at(2026, 12, 14, 22, 39), at(2026, 12, 15, 1, 21), at(2026, 12, 16, 21)
+    monkeypatch.setattr(budget.time, "time", lambda: now)
+    db.add_reading({"at": at(2026, 12, 14, 8, 5), "five_hour": 0.0, "seven_day": 0.28, "seven_resets": week})
+    db.add_reading({"at": now, "five_hour": 1.0, "seven_day": 0.72, "five_resets": reset - 60, "seven_resets": week})
+    tid = e.new_ticket("demo", "make it blue")
+    msg = e._limit_message(db.thread(tid), reset)
+    assert "but today's share of the week is used up, so it carries on at 2026-12-15 22:00" in msg
+    db.add_reading({"at": now + 1, "five_hour": 1.0, "seven_day": 0.59, "five_resets": reset - 60, "seven_resets": week})
+    assert "It carries on after the limit resets (2026-12-15 01:21)" in e._limit_message(db.thread(tid), reset)
+
+
+def test_next_build_held_back_by_the_budget_says_why_on_the_page(setup, monkeypatch):
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    e, repo, origin, script = setup
+    monkeypatch.setattr(budget, "may_start", lambda *a, **k: (False, "today's share used (31.0% of the week, of 27.9%)"))
+    monkeypatch.setattr(budget, "carries_on_at", lambda *a, **k: (1234.0, ""))
+    monkeypatch.setattr(budget, "retry_in", lambda *a, **k: 0)
+    tid = e.new_ticket("demo", "make it blue")
+    db.update_thread(tid, title="Blue", state="queued", now=1)
+    assert not e.build_step()
+    c = TestClient(web.create_app(e))
+    items = {i["id"]: i for col in c.get("/api/board").json()["projects"] for i in col["pending"] + col["answered"]}
+    assert items[tid]["budget_wait"] == {"id": tid, "why": "today's share of the week is used up", "at": 1234.0}
+    db.update_thread(tid, state="waiting")                    # nothing to build: no longer held
+    assert not e.build_step() and e.budget_wait == {}

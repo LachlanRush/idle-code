@@ -64,9 +64,10 @@ def week_reset(reading: dict, base: dict | None) -> bool:
 
 
 def allowance(cfg: Config, seven_day: float, resets: float | None, start: float) -> float:
-    """How much of the week a budget day starting at `start` may use, so the week ends under 100 % (less the buffer):
-    what's left, less the reset day's daytime share (when the week resets in the daytime, before that day's night),
-    shared over the nights left before the reset. The reset day itself gets all that's left."""
+    """How much of the week a budget day starting at `start` may use: its 1/7 plus whatever earlier days didn't use.
+    That's what's left of the week (less the buffer), less a normal 1/7 kept for each later day before the reset (and
+    for the reset day's daytime, when the week resets in the daytime, before that day's night). A day never gets less
+    than 1/7 while any of the week is left; the reset day itself gets all that's left."""
     if not resets or resets <= start:
         return cfg.daily_share - cfg.buffer
     nights = 0
@@ -74,11 +75,12 @@ def allowance(cfg: Config, seven_day: float, resets: float | None, start: float)
         if n >= resets:
             break
         nights += 1
-    left = 1 - cfg.buffer - seven_day
+    left = max(0.0, 1 - cfg.buffer - seven_day)
     if nights == 0:
         return left
     reserve = 0.0 if in_night(cfg, resets) else cfg.daily_share
-    return (left - reserve) / nights
+    later = (nights - 1) * cfg.daily_share + reserve
+    return max(left - later, min(left, cfg.daily_share))
 
 
 def today_allowance(cfg: Config, reading: dict, base: dict | None, t: float | None = None) -> float:
@@ -130,6 +132,42 @@ def may_start(cfg: Config, reading: dict | None, base: dict | None, night: bool 
     if used >= allowed:
         return False, f"today's share used ({used:.1%} of the week, of {allowed:.1%})"
     return True, f"ok: today {used:.1%} of {allowed:.1%} of the week, 5-hour {five:.0%} (limit {cap:.0%})"
+
+
+def carries_on_at(cfg: Config, reading: dict | None, base: dict | None, night: bool, after: float,
+                  t: float | None = None) -> tuple[float, str]:
+    """When a build held up until `after` (the usage limit's reset) will start again, and why it waits past `after`
+    ("" when it doesn't). The 5-hour window is taken as reset by then; a new budget day starts from `reading`.
+    `night`: a night build, which only starts in the night window."""
+    t = t or time.time()
+    if reading is None or reading.get("seven_day") is None:
+        return after, ""
+    fresh = dict(reading, five_hour=0.0, five_resets=None)
+    day_end = next(_times(cfg, cfg.night_end, after))
+    cands = {after, day_end}
+    if night:
+        starts = _times(cfg, cfg.night_start, after)
+        cands |= {next(starts), next(starts)}
+    why = ""
+    for c in sorted(cands):
+        if night and not in_night(cfg, c):
+            why = why or "it's a night build"
+            continue
+        same_day = day_start(cfg, c) == day_start(cfg, t)
+        ok, refused = may_start(cfg, fresh, base if same_day else fresh, night=night, t=c)
+        if ok:
+            return c, ("" if c == after else why)
+        why = why or plain(refused)
+    return after, ""
+
+
+def plain(refused: str) -> str:
+    """Why `may_start` refused, in words for a message or the page."""
+    if refused.startswith("today's share"):
+        return "today's share of the week is used up"
+    if refused.startswith("5-hour window at "):
+        return "the 5-hour window is at " + refused.split()[3]
+    return refused
 
 
 def retry_in(cfg: Config, reading: dict | None, night: bool, t: float | None = None) -> float:
