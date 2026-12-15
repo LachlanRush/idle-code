@@ -32,6 +32,8 @@ CREATE TABLE IF NOT EXISTS threads (
   attempts INTEGER NOT NULL DEFAULT 0, -- failed deploys handed back to Claude, this night
   read_upto INTEGER NOT NULL DEFAULT 0, -- the last message id I've seen on the page: anything later not by me is unread
   position REAL,                    -- where I dragged it in its list (NULL: not dragged): see sort_key
+  tool TEXT,                        -- a tool chat (tools/<tool>.md): worked through its stages
+  stage INTEGER NOT NULL DEFAULT 0, -- the tool's stage it's at (0 = the first)
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL
 );
@@ -45,6 +47,7 @@ CREATE TABLE IF NOT EXISTS messages (
   attachments TEXT,                 -- JSON list of stored file names
   seen_by_claude INTEGER NOT NULL DEFAULT 0,
   given_session TEXT,               -- the session the Plan answer to it carried on ('' = none): editing goes back to it
+  docs TEXT,                        -- JSON list of documents (paths in the project's repo) the run behind it wrote
   created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS commits (
@@ -101,7 +104,7 @@ def init(projects: list[str]) -> None:
     with connect() as c:
         c.executescript(SCHEMA)
         mcols = {r["name"] for r in c.execute("PRAGMA table_info(messages)")}
-        for col in ("details", "given_session"):
+        for col in ("details", "given_session", "docs"):
             if col not in mcols:
                 c.execute(f"ALTER TABLE messages ADD COLUMN {col} TEXT")
         cols = {r["name"] for r in c.execute("PRAGMA table_info(threads)")}
@@ -115,6 +118,10 @@ def init(projects: list[str]) -> None:
             c.execute("ALTER TABLE threads ADD COLUMN related TEXT")
         if "position" not in cols:
             c.execute("ALTER TABLE threads ADD COLUMN position REAL")
+        if "tool" not in cols:
+            c.execute("ALTER TABLE threads ADD COLUMN tool TEXT")
+        if "stage" not in cols:
+            c.execute("ALTER TABLE threads ADD COLUMN stage INTEGER NOT NULL DEFAULT 0")
         if "read_upto" not in cols:
             # Everything there already counts as read, so the board doesn't light up all at once.
             c.execute("ALTER TABLE threads ADD COLUMN read_upto INTEGER NOT NULL DEFAULT 0")
@@ -142,13 +149,15 @@ def new_thread(project: str, state: str = "triage", title: str = "") -> int:
 
 
 def add_message(thread_id: int, author: str, text: str, context: dict | None = None,
-                attachments: list[str] | None = None, seen: bool = False, details: str | None = None) -> int:
+                attachments: list[str] | None = None, seen: bool = False, details: str | None = None,
+                docs: list[str] | None = None) -> int:
     with connect() as c:
         mid = c.execute(
-            "INSERT INTO messages (thread_id, author, text, details, context, attachments, seen_by_claude, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO messages (thread_id, author, text, details, context, attachments, docs, seen_by_claude,"
+            " created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (thread_id, author, text, details or None, json.dumps(context) if context else None,
-             json.dumps(attachments) if attachments else None, int(seen or author != "me"), now())).lastrowid
+             json.dumps(attachments) if attachments else None, json.dumps(docs) if docs else None,
+             int(seen or author != "me"), now())).lastrowid
         c.execute("UPDATE threads SET updated_at = ? WHERE id = ?", (now(), thread_id))
         return mid
 
@@ -272,6 +281,7 @@ def messages(thread_id: int) -> list[dict]:
             d = dict(r)
             d["context"] = json.loads(d["context"]) if d["context"] else None
             d["attachments"] = json.loads(d["attachments"]) if d["attachments"] else []
+            d["docs"] = json.loads(d["docs"]) if d.get("docs") else []
             out.append(d)
         return out
 

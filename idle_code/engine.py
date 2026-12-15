@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import budget, claude, db, gitops, login, projects_admin
+from . import budget, claude, db, gitops, login, projects_admin, tools
 from .config import DATA_DIR, REPO, Config, Project
 
 log = logging.getLogger("idle-code")
@@ -459,6 +459,7 @@ class Engine:
         prompt = (f"Thread #{t['id']}: {t['title']}\n\n" if not t["session_id"] else PLAN_NOW) + fmt_messages(msgs)
         if not t["session_id"]:
             prompt += related_context(t)
+        prompt += tool_context(t, building=False)
         if p.notes:
             prompt += "\n\nAbout this project:\n" + p.notes
         model = self.cfg.models.get("ask", self.cfg.models["build"])
@@ -518,6 +519,9 @@ class Engine:
             return
         d = r.data
         mode = "ask" if d.get("kind") == "ask" else "build"
+        tool = tools.get(t["tool"])
+        if tool:                                  # a tool chat starts at its first stage, whatever sorting thinks
+            mode = "ask" if tool.stages[0].kind == "chat" else "build"
         ids = [] if is_report else d.get("related") or []
         if isinstance(d.get("follow_up_of"), int):            # the old key, should a run still give it
             ids = [d["follow_up_of"], *ids]
@@ -661,6 +665,9 @@ class Engine:
                           + "New in this thread since your last reply:\n\n" + fmt_messages(db.unseen_messages(t["id"])))
             else:
                 prompt = f"Thread #{t['id']}: {t['title']}\n\n" + fmt_messages(db.messages(t["id"])) + related_context(t)
+        prompt += tool_context(t, building=True)
+        tool = tools.get(t["tool"])
+        stage = tool.stage(t["stage"]) if tool else None
         r = self._build_run(t, p, prompt)
 
         while True:
@@ -702,7 +709,7 @@ class Engine:
                 db.update_thread(t["id"], stashed=int(stashed), resume=0, summary=reply[:300],
                                  **self._after_run(t))
                 return
-            plan = d.get("then") == "plan"                    # try it, then we keep talking: back to Plan
+            plan = d.get("then") == "plan" or bool(tool)      # try it, then we keep talking: back to Plan
             if not gitops.has_changes(p):                     # an answer, or nothing needed changing
                 self._finish(t, reply, d.get("review_point"), changed=False, details=details, plan=plan)
                 return
@@ -712,10 +719,18 @@ class Engine:
             pushed, err = gitops.push(p, p.dev_branch)
             if not pushed:
                 log.warning("push of %s failed: %s", p.dev_branch, err[:300])
-            self.status["build"] = f"deploying #{t['id']} ({p.slug})"
-            ok, out = gitops.deploy(p, sha)
+            changed = gitops.changed_paths(p, sha)
+            docs = [c for c in changed if tool and tool.owns(c) and c.endswith(".md")]
+            point = d.get("review_point")
+            if tool and changed and all(tool.owns(c) for c in changed):   # only its documents: nothing to deploy
+                ok, out, point = True, "", None
+            else:
+                self.status["build"] = f"deploying #{t['id']} ({p.slug})"
+                ok, out = gitops.deploy(p, sha)
             if ok:
-                self._finish(t, reply, d.get("review_point"), details=details, plan=plan)
+                if stage and stage.kind == "work" and tool.stage(t["stage"] + 1):   # done: on to the next stage
+                    db.update_thread(t["id"], stage=t["stage"] + 1)
+                self._finish(t, reply, point, details=details, plan=plan, docs=docs)
                 return
             attempts = t["attempts"] + 1
             db.update_thread(t["id"], attempts=attempts)
@@ -773,11 +788,12 @@ class Engine:
         return {"state": "done" if done else "waiting", "now": 0}
 
     def _finish(self, t: dict, summary: str, review_point: str | None, changed: bool = True, details: str = "",
-                plan: bool = False) -> None:
+                plan: bool = False, docs: list[str] | None = None) -> None:
         """A change is done and closes itself; an answer waits for me. Anything with a review point (new, or from an
         earlier attempt) goes (back) on the review list. With plan (Claude is sure I want to try it and keep talking),
-        it goes back to Open as a Plan chat instead of closing."""
-        db.add_message(t["id"], "claude", summary, details=details)
+        it goes back to Open as a Plan chat instead of closing. docs: the documents it wrote (a tool chat's), shown
+        under the reply."""
+        db.add_message(t["id"], "claude", summary, details=details, docs=docs)
         point = (review_point or "").strip() or None
         if not point and t["review_point"] and changed:
             point = t["review_point"]
@@ -821,9 +837,14 @@ class Engine:
     # --- my actions -------------------------------------------------------------------------------------------------
 
     def new_ticket(self, project: str, text: str, context: dict | None = None,
-                   attachments: list[tuple[str, bytes]] | None = None, now: bool = False) -> int:
-        """Sorting decides what it is: a Plan chat (answered straight away) or a clear instruction (queued to build)."""
+                   attachments: list[tuple[str, bytes]] | None = None, now: bool = False, tool: str = "") -> int:
+        """Sorting decides what it is: a Plan chat (answered straight away) or a clear instruction (queued to build).
+        A tool chat (+ menu) is sorted only for its title: it starts at the tool's first stage."""
+        if tool and not tools.get(tool):
+            raise ValueError(f"No tool {tool!r}")
         tid = db.new_thread(project)
+        if tool:
+            db.update_thread(tid, tool=tool, stage=0)
         if now:                                   # before its message, so sorting can't see it without: a build signal
             db.update_thread(tid, now=1)
         self.add_message(tid, text, context, attachments, now)
@@ -1039,6 +1060,34 @@ class Engine:
                 self.lock.release()
         db.update_thread(thread_id, **upd)
 
+    def next_stage(self, thread_id: int) -> None:
+        """Next on a tool chat: on to its next stage. A chat stage is answered straight away (it opens with its
+        questions); a work stage is queued like a build (tonight, or ⚡ now)."""
+        t = db.thread(thread_id)
+        tool, i = tools.get(t["tool"]), upcoming_stage(t)
+        if i is None:
+            raise ValueError("There's no next stage")
+        if t["state"] != "waiting":
+            raise ValueError("Wait until it has answered")
+        nxt = tool.stage(i)
+        db.add_message(thread_id, "me", f"Next: {nxt.name}.")
+        work = nxt.kind == "work"
+        db.update_thread(thread_id, stage=i, mode="build" if work else "ask",
+                         state="queued" if work else "discussing", now=0, ask=f"{tool.label}: {nxt.name}")
+        self.chat_wake.set()
+        self.build_wake.set()
+
+    def document(self, thread_id: int, path: str) -> str:
+        """A document a tool chat wrote, as it is now on the project's dev branch (only one this thread wrote)."""
+        t = db.thread(thread_id)
+        if not any(path in m["docs"] for m in db.messages(thread_id)):
+            raise ValueError("Not a document from this chat")
+        p = self.project(t["project"])
+        r = gitops.git(p, "show", f"{p.dev_branch}:{path}", check=False)
+        if r.returncode != 0:
+            raise ValueError(f"{path} isn't on {p.dev_branch} any more")
+        return r.stdout
+
     def run_now(self, thread_id: int) -> None:
         db.update_thread(thread_id, now=1)
         self.build_wake.set()
@@ -1170,6 +1219,24 @@ def report_transcript(t: dict, runs: bool = True) -> str:
 
 RELATED_THREADS = 2              # earlier threads sorting may link a new ticket to
 RELATED_MAX = 8000               # characters of each one's conversation given to the new ticket's first run
+
+
+def upcoming_stage(t: dict) -> int | None:
+    """The stage Next goes to: the following one, or this one if it's a work stage that hasn't been done (taken back
+    to Plan before it ran, or it stopped to ask me something). A work stage that's done moves on by itself."""
+    tool = tools.get(t.get("tool"))
+    if not tool:
+        return None
+    cur = tool.stage(t["stage"])
+    if cur and cur.kind == "work":
+        return t["stage"]
+    return t["stage"] + 1 if tool.stage(t["stage"] + 1) else None
+
+
+def tool_context(t: dict, building: bool) -> str:
+    """A tool chat's runs are told the tool, its stage and what that stage is for (SPEC.md §13)."""
+    tool = tools.get(t.get("tool"))
+    return "\n\n" + tools.note(tool, t["stage"], building) if tool else ""
 
 
 def related_context(t: dict) -> str:

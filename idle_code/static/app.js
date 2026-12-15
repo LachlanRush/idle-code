@@ -25,6 +25,9 @@ const I = {
   pause: icon("M10 3a7 7 0 110 14 7 7 0 010-14zM8.3 7.5v5M11.7 7.5v5"),
   moon: icon("M16 12.3A6.5 6.5 0 017.7 4 6.5 6.5 0 1016 12.3z"),
   open: icon("M11.5 4.5h4v4M15.5 4.5L9 11M13.5 11.5v3a1 1 0 01-1 1h-7a1 1 0 01-1-1v-7a1 1 0 011-1h3"),
+  doc: icon("M11 3H6.5A1.5 1.5 0 005 4.5v11A1.5 1.5 0 006.5 17h7a1.5 1.5 0 001.5-1.5V7zM11 3v4h4M7.5 10.5h5M7.5 13.5h5"),
+  spark: icon("M10 3v3M10 14v3M3 10h3M14 10h3M5.5 5.5l2 2M12.5 12.5l2 2M14.5 5.5l-2 2M7.5 12.5l-2 2"),
+  quote: icon("M5 7.5h4v4H6.5L5 14zM11 7.5h4v4h-2.5L11 14"),
   pencil: icon("M12.5 4.5l3 3M4 16l.8-3.6 8.9-8.9a1.4 1.4 0 012 0l.8.8a1.4 1.4 0 010 2l-8.9 8.9z"),
   stop: `<svg viewBox="0 0 20 20"><rect x="5.5" y="5.5" width="9" height="9" rx="1.8" fill="currentColor" stroke="none"/></svg>`,
 };
@@ -58,22 +61,41 @@ function md(text) {
   return esc(text)
     .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<)]+)/g, (m, label, href, bare) => href ? a(href, label) : a(bare, bare))
     .replace(/\*\*([^*\n]+)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[\s(])\*([^*\s][^*\n]*?)\*(?=[\s).,;:!?]|$)/g, "$1<i>$2</i>")
     .replace(/`([^`\n]+)`/g, "<code>$1</code>")
     .replace(/^#{1,4} (.+)$/gm, "<b>$1</b>");
 }
-// Claude's replies as blocks, like Claude's own chat: paragraphs, bullet and numbered lists, headings, code blocks.
-function blocks(text) {
+// Claude's replies (and a tool's documents) as blocks, like Claude's own chat: paragraphs, bullet and numbered lists,
+// headings, code blocks, quotes, tables and rules.
+const cells = (line) => line.trim().replace(/^\||\|$/g, "").split("|").map((c) => c.trim());
+// flow: a document's paragraphs, whose lines are wrapped at a width, run together (a reply keeps its line breaks).
+function blocks(text, flow = false) {
   const out = [];
-  let list = null, para = [], code = null;
-  const flushPara = () => { if (para.length) out.push(`<p>${para.map(md).join("<br>")}</p>`); para = []; };
+  let list = null, para = [], code = null, quote = [], table = [];
+  const flushPara = () => { if (para.length) out.push(`<p>${flow ? md(para.join(" ")) : para.map(md).join("<br>")}</p>`); para = []; };
   const closeList = () => { if (list) out.push(`</${list}>`); list = null; };
+  const flushQuote = () => { if (quote.length) out.push(`<blockquote>${flow ? md(quote.join(" ")) : quote.map(md).join("<br>")}</blockquote>`); quote = []; };
+  const flushTable = () => {
+    if (!table.length) return;
+    const head = table.length > 1 && /^[\s|:-]+$/.test(table[1]) && table[1].includes("-");
+    const rows = table.filter((_, i) => !(head && i === 1)).map(cells);
+    const row = (r, tag) => `<tr>${r.map((c) => `<${tag}>${md(c)}</${tag}>`).join("")}</tr>`;
+    out.push(`<div class="table"><table>${head ? `<thead>${row(rows[0], "th")}</thead>` : ""}<tbody>${rows.slice(head ? 1 : 0).map((r) => row(r, "td")).join("")}</tbody></table></div>`);
+    table = [];
+  };
   for (const raw of String(text ?? "").split("\n")) {
     const line = raw.trimEnd();
     if (code != null) {
       if (/^\s*```/.test(line)) { out.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`); code = null; } else code.push(raw);
       continue;
     }
+    if (/^\s*\|/.test(line)) { flushPara(); closeList(); flushQuote(); table.push(line); continue; }
+    flushTable();
+    const q = line.match(/^\s*> ?(.*)$/);
+    if (q) { flushPara(); closeList(); quote.push(q[1]); continue; }
+    flushQuote();
     if (/^\s*```/.test(line)) { flushPara(); closeList(); code = []; continue; }
+    if (/^\s*(-{3,}|\*{3,}|_{3,})\s*$/.test(line)) { flushPara(); closeList(); out.push("<hr>"); continue; }
     const item = line.match(/^\s*(?:[-*•]|(\d+)[.)]) (.*)$/);
     if (item) {
       flushPara();
@@ -84,12 +106,12 @@ function blocks(text) {
     }
     closeList();
     if (!line.trim()) { flushPara(); continue; }
-    const h = line.match(/^#{1,4} (.+)$/);
-    if (h) { flushPara(); out.push(`<p class="h">${md(h[1])}</p>`); continue; }
+    const h = line.match(/^(#{1,4}) (.+)$/);
+    if (h) { flushPara(); out.push(`<p class="h h${h[1].length}">${md(h[2])}</p>`); continue; }
     para.push(line);
   }
   if (code != null) out.push(`<pre><code>${esc(code.join("\n"))}</code></pre>`);
-  flushPara(); closeList();
+  flushPara(); closeList(); flushQuote(); flushTable();
   return out.join("");
 }
 
@@ -157,7 +179,8 @@ function message(m, slug, fresh) {
         <button type="button" class="btn ghost" data-edit-cancel>Cancel</button><button type="submit" class="btn primary">Save</button></div></form>`;
   }
   if (m.author === "me" || m.author === "claude") {
-    const files = m.attachments?.length ? `<div class="files-out">${m.attachments.map((a) =>
+    const docs = (m.docs || []).map((d) => `<button type="button" class="file-chip doc-chip" data-doc="${esc(d)}" title="${esc(d)}">${I.doc}${esc(docName(d))}</button>`);
+    const files = m.attachments?.length || docs.length ? `<div class="files-out">${docs.join("")}${(m.attachments || []).map((a) =>
       `<a class="file-chip" href="/attachments/${encodeURIComponent(slug)}/${a.split("/").map(encodeURIComponent).join("/")}" target="_blank">${I.file}${esc(a.split("/").pop())}</a>`).join("")}</div>` : "";
     // Replies are written to be as short as they can be, so all of it shows. (Older ones kept extra details apart.)
     const text = m.details ? `${m.text}\n\n${m.details}` : m.text;
@@ -168,6 +191,31 @@ function message(m, slug, fresh) {
       <button type="button" class="act" data-edit="${m.id}" title="Edit">${I.pencil}</button></div></div>` : bubble;
   }
   return `<div class="msg idle">${esc(m.text)}</div>`;
+}
+
+// ---------- tools: a chat worked through stages, leaving documents in the repo ----------
+const toolOf = (slug) => board?.tools?.find((x) => x.slug === slug);
+// A document's name under the reply: its path inside the tool's folder (research/rust.md → rust).
+function docName(path) {
+  const t = (board?.tools || []).find((x) => path.startsWith(x.folder + "/"));
+  return (t ? path.slice(t.folder.length + 1) : path.split("/").pop()).replace(/\.md$/, "");
+}
+// The stages along the top of a tool chat: done ones dim, this one bold.
+function stageLine(t) {
+  const tool = toolOf(t.tool);
+  if (!tool) return "";
+  const steps = tool.stages.map((s, i) => `<span class="${i < t.stage ? "done" : i === t.stage ? "now" : ""}">${esc(s.name)}</span>`).join(`<span class="sep">›</span>`);
+  return `<div class="stage-line">${I.spark}<b>${esc(tool.label)}</b><span class="steps">${steps}</span></div>`;
+}
+const toolPick = {};          // a new ticket's tool, picked in the + menu, by draft key
+function syncToolPick(dk) {
+  const form = $(`#dock form[data-draft="${CSS.escape(dk)}"]`);
+  if (!form) return;
+  const tool = toolOf(toolPick[dk]), box = $(".tool-pick", form);
+  if (!box) return;
+  box.innerHTML = tool ? `<span class="tool-chip">${I.spark}${esc(tool.label)}<button type="button" data-tool-unpick title="Not a ${esc(tool.label)}">${I.x}</button></span>` : "";
+  $("input[name=tool]", form).value = tool ? tool.slug : "";
+  $("textarea", form).placeholder = tool ? tool.ask || `${tool.label}: what's it about?` : "Describe a ticket…";
 }
 
 function renderThread(p, t) {
@@ -188,7 +236,7 @@ function renderThread(p, t) {
   if (editing && !t.messages.some((m) => m.id === editing.id && m.editable)) editing = null;   // left it, or it went to build
   // Only redraw the chat when it changed, so scrolling and selecting text aren't disturbed by the refresh.
   const last = t.messages[t.messages.length - 1];
-  const sig = [t.id, t.state, t.messages.length, last?.id, t.limit_until, t.login_hold, t.retry?.at,
+  const sig = [t.id, t.state, t.messages.length, last?.id, t.limit_until, t.login_hold, t.retry?.at, t.tool ?? "", t.stage,
     t.messages.map((m) => `${m.id}${m.editable ? "e" : ""}${m.text.length}`).join(","), editing?.id ?? ""].join(":");
   let scroll = false;
   if (msgs.dataset.sig !== sig) {
@@ -201,7 +249,7 @@ function renderThread(p, t) {
       : t.retry ? `<div class="thinking limit">${I.pause}<span>${esc(retryText(t))}</span></div>`
       : t.state === "discussing" ? `<div class="thinking"><span class="spark">✳</span>Thinking…</div>`
       : t.state === "triage" ? `<div class="thinking"><span class="spark">✳</span>Checking…</div>` : "";
-    msgs.innerHTML = `<div class="messages-inner">${t.messages.map((m) => message(m, p.slug, sameThread && m.id > +prevLast)).join("")}${tail}</div>`;
+    msgs.innerHTML = `<div class="messages-inner">${stageLine(t)}${t.messages.map((m) => message(m, p.slug, sameThread && m.id > +prevLast)).join("")}${tail}</div>`;
     msgs.dataset.sig = sig;
     scroll = !sameThread || atBottom || toBottom;
   }
@@ -220,14 +268,16 @@ function renderDock(p, t) {
     dock.dataset.key = key;
     dock.innerHTML = `<div class="dock-status"></div>
       <form class="composer" data-draft="${esc(dk)}">
+        ${t ? "" : `<div class="tool-pick"></div><input type="hidden" name="tool" value="">`}
         <div class="picked"></div>
         <textarea name="text" rows="1"></textarea>
         <div class="bar">
           <div class="plus-wrap">
-            <button type="button" class="tool plus" title="Add files${t && board.reports ? " or report this chat" : ""}" aria-haspopup="menu">${I.plus}</button>
+            <button type="button" class="tool plus" title="Add files${t && board.reports ? " or report this chat" : t ? "" : " or use a tool"}" aria-haspopup="menu">${I.plus}</button>
             <div class="menu" role="menu" hidden>
               <button type="button" role="menuitem" data-pick-files>${I.clip}Add files</button>
               ${t && board.reports ? `<button type="button" role="menuitem" data-report>${I.flag}Report this chat</button>` : ""}
+              ${t ? "" : (board.tools || []).map((x) => `<button type="button" role="menuitem" data-tool-pick="${esc(x.slug)}" title="${esc(x.description)}">${I.spark}${esc(x.label)}</button>`).join("")}
             </div>
             <input type="file" name="files" multiple hidden>
           </div>
@@ -242,6 +292,7 @@ function renderDock(p, t) {
     if (matchMedia("(min-width: 761px)").matches) ta.focus();
   }
   syncDock(t);
+  if (!t) syncToolPick(dk);
 }
 
 // Plan or Build. Open tickets keep theirs on the server. A waiting ticket is Build until I pick Plan here; sending then
@@ -271,7 +322,7 @@ function syncDock(t) {
     $("[data-mode=ask]", seg).disabled = fixed;
     $("[data-mode=ask]", seg).title = fixed ? "Running: back to Plan once it's done" : "";
   }
-  $("textarea", form).placeholder = t ? "Reply…" : "Describe a ticket…";
+  if (t) $("textarea", form).placeholder = "Reply…";
   const send = $(".send", form);
   // While it's Thinking, Checking or Running, and I'm not typing: Stop. (Typing: sent for after the current run.)
   // Switched to Build while a Plan answer is coming: Build, which drops that answer and builds instead.
@@ -283,12 +334,58 @@ function syncDock(t) {
   send.title = stop ? "Stop"
     : mode === "ask" && waiting ? "Back to Plan" : mode === "build" ? "Build" : "Send";
   const status = $(".dock-status", dock);
-  status.innerHTML = t && notices[t.id] ? notices[t.id] : !waiting ? "" : t.limit_until ? `${I.pause}${esc(limitText(t))}`
+  status.innerHTML = t && notices[t.id] ? notices[t.id] : !waiting ? nextStage(t) : t.limit_until ? `${I.pause}${esc(limitText(t))}`
     : t.login_hold ? `${I.pause}${LOGIN_TEXT}${renewLink}`
     : t.state === "building" ? `<span class="spark">✳</span>Working on it`
     : t.budget_wait ? `${t.now ? I.bolt : I.moon}${esc(budgetText(t))}${t.now ? "" : `<button class="link" data-now="${t.id}">Run now</button>`}`
     : t.now ? `${I.bolt}Runs next`
     : `${I.moon}Builds tonight<button class="link" data-now="${t.id}">Run now</button>`;
+}
+
+// A tool chat waiting on me: Next, on to its next stage (a work stage is queued like a build).
+function nextStage(t) {
+  const tool = t && t.state === "waiting" && t.next_stage != null && toolOf(t.tool), s = tool && tool.stages[t.next_stage];
+  if (!s) return "";
+  return `<button type="button" class="next-stage" data-next="${t.id}" title="${s.kind === "work" ? "Queued like a build: tonight, or ⚡ to run it now" : "Answered straight away"}">Next: ${esc(s.name)} ›</button>`
+    + (s.kind === "work" ? `<span>queued for tonight</span>` : "");
+}
+
+// ---------- the document reader: a tool's document, as it is now on dev ----------
+let docSel = "";              // the passage last selected in it: kept, since tapping Quote can clear the selection
+async function openDoc(path) {
+  const id = where().sel, sheet = $("#doc");
+  sheet.hidden = false;
+  docSel = ""; $("[data-quote]", sheet).disabled = true;
+  $("#doc-title").textContent = docName(path);
+  $("#doc-path").textContent = path;
+  const body = $("#doc-body");
+  body.innerHTML = `<div class="thinking"><span class="spark">✳</span>Loading…</div>`;
+  body.scrollTop = 0;
+  try {
+    const d = await api(`/api/threads/${id}/doc?path=${encodeURIComponent(path)}`);
+    const h = d.text.match(/^# (.+)$/m);
+    if (h) $("#doc-title").textContent = plain(h[1]);
+    body.innerHTML = blocks(d.text, true);
+  } catch (e) { body.innerHTML = `<div class="empty">${esc(errText(e))}</div>`; }
+}
+function closeDoc() { $("#doc").hidden = true; }
+document.addEventListener("selectionchange", () => {
+  const sheet = $("#doc"), sel = getSelection();
+  if (sheet.hidden || !sel || sel.isCollapsed || !$("#doc-body").contains(sel.anchorNode)) return;
+  docSel = sel.toString().trim();
+  $("[data-quote]", sheet).disabled = !docSel;
+});
+// Quote in reply: the passage goes in the message box as a quote, to say what's wrong with it.
+function quoteDoc() {
+  const text = docSel, ta = $("#dock textarea");
+  if (!text || !ta) return;
+  const q = text.split("\n").map((l) => "> " + l).join("\n");
+  ta.value = (ta.value.trim() ? ta.value.trimEnd() + "\n\n" : "") + q + "\n\n";
+  drafts[ta.closest("form").dataset.draft] = ta.value;
+  closeDoc();
+  grow(ta); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length);
+  const {slug, sel} = where();
+  syncDock(findThread(board.projects.find((p) => p.slug === slug), sel));
 }
 
 // ---------- the page ----------
@@ -495,6 +592,7 @@ async function send(now) {
       fd.append("project", slug);
       const {id} = await post("/api/tickets", fd);
       delete drafts[`new:${slug}`];
+      delete toolPick[`new:${slug}`]; syncToolPick(`new:${slug}`);
       form.reset(); ta.value = "";
       await loadBoard();
       return go(slug, id);                // the new ticket opens, like a new chat
@@ -971,6 +1069,25 @@ document.addEventListener("click", async (e) => {
   closeMenus();
   if (el("[data-pick-files]")) return $("input[type=file]", el(".plus-wrap")).click();
   if (el("[data-report]")) return openReport();
+  if (el("[data-tool-pick]")) {
+    const dk = el("form").dataset.draft;
+    toolPick[dk] = el("[data-tool-pick]").dataset.toolPick;
+    syncToolPick(dk);
+    return $("#dock textarea")?.focus();
+  }
+  if (el("[data-tool-unpick]")) { const dk = el("form").dataset.draft; delete toolPick[dk]; syncToolPick(dk); return $("#dock textarea")?.focus(); }
+  if (el("[data-next]")) {
+    const b = el("[data-next]");
+    b.disabled = true;
+    try { await post(`/api/threads/${b.dataset.next}/next`); } catch (err) { alert("Couldn't go on: " + errText(err)); }
+    toBottom = true;
+    await loadBoard();
+    toBottom = false;
+    return;
+  }
+  if (el("[data-doc]")) return openDoc(el("[data-doc]").dataset.doc);
+  if (el("[data-doc-close]") || e.target.id === "doc") return closeDoc();
+  if (el("[data-quote]")) return quoteDoc();
   if (el("[data-report-cancel]") || e.target.id === "report") return closeReport();
   if (el("[data-login]")) return openLogin();
   if (el("[data-login-close]") || e.target.id === "login") return closeLogin();
@@ -1049,7 +1166,7 @@ document.addEventListener("click", async (e) => {
   if (pt && el(".no")) { const f = $("form", pt); f.hidden = false; $("input", f).focus(); return; }
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { closeMenus(); closeReport(); closeAdd(); closeRemove(); if (!$("#login").hidden) closeLogin(); if (editing) cancelEdit(); }
+  if (e.key === "Escape") { closeMenus(); closeReport(); closeDoc(); closeAdd(); closeRemove(); if (!$("#login").hidden) closeLogin(); if (editing) cancelEdit(); }
   // The edit box: Enter saves, Shift+Enter is a new line (on a phone Enter is too).
   if (enterSends(e) && e.target.closest?.(".edit-box")) { e.preventDefault(); saveEdit(); }
   // The report box too: Enter sends, Shift+Enter is a new line.

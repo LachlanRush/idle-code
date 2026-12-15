@@ -252,7 +252,7 @@ appears without a restart. It never adds deploy, check, release or a feedback bo
 
 ## 11. Safety
 
-Set up and tested on 2026-12-11 (§13). The idea: each project gets its own container, which is Claude's machine for
+Set up and tested on 2026-12-11 (§14). The idea: each project gets its own container, which is Claude's machine for
 that project. Inside it Claude can do anything, including installing system packages as root, and never asks me about
 that. The walls are outside the container, where Claude can't change them.
 
@@ -398,11 +398,41 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
   one). Queued is the order they're built in (one that's running, then one that was cut off, stay on top); a new one
   joins the end. Open is newest activity first, except the ones I dragged, which stay where I put them. A ticket
   that moves to the other list loses its place there.
+- **Tools** (§13): on a new ticket, **+** also lists the tools. Picking one puts its label on the message box (✕ takes it
+  off) and its question as the placeholder. A tool chat shows its stages along the top of the chat (done ones faded,
+  this one bold), and when it's waiting on me, **Next: <stage> ›** above the message box. A document a run wrote is a
+  chip under its reply; tapping it opens the **reader**: the document as it is now on dev, formatted (headings, lists,
+  tables, quotes, links). Selecting a passage and **Quote in reply** puts it in the message box as a `>` quote.
 - Phone: the two lists stacked; tapping one opens its chat full screen with a back arrow.
 - Dark or light follows the system.
 - The review list (§8), as a dialog.
 
-## 13. Experiments before building
+## 13. Tools
+
+A tool is a chat that works through stages, like a skill, and leaves Markdown documents in the project's repo, so
+they last there. How tools work lives in idle-code (`tools/<tool>.md`, read by `idle_code/tools.py`); what they write
+goes in the project they were started from. No extra folder, mount or network: builds can already write the project.
+
+- **Defining one:** a few `key: value` lines (name, description, `folder` where its documents go, `ask` for the message
+  box), what every stage is told, then one `## <Stage> (chat|work)` section per stage with its instructions.
+- **Deep research** (`docs/research/<topic>.md`): Scope (chat) → Research (work) → Follow-up (chat).
+  **Business plan** (`docs/business-plan/<name>/`: `market.md`, `plan.md`): Interview (chat) → Market research
+  (work) → Numbers (chat) → Draft (work) → Revise (chat).
+- **Starting:** + on a new ticket, pick the tool, write what it's about. Sorting only gives it a title; it starts at the
+  first stage, whatever sorting thinks.
+- **Chat stage:** a Plan chat (§6), told the tool, where it's up to and what the stage is for. It tells me when to
+  press Next.
+- **Next** (when it's waiting on me): on to the next stage. A chat stage is answered straight away; a **work stage is
+  queued like a build** (tonight, or ⚡ now; the usage check as usual), with web search and helpers. A work stage
+  taken back to Plan before it ran, or that stopped to ask me something, is run by Next, not skipped.
+- **Work stage:** a build (§7) that writes the document. It's committed on dev (`#<id> <title>`) and pushed like
+  code, and reaches main at review (no review point). A commit that only touches the tool's folder isn't deployed.
+  When it's done, the chat moves on to the next stage and goes back to Open in Plan, with the document under its reply.
+- **Changing a document:** in a later chat stage, say what's wrong (quote it from the reader), talk it over in Plan, then
+  Build: it edits the same file and the chat stays at that stage, back in Plan. The reader always shows dev's latest
+  version, and git keeps the earlier ones.
+
+## 14. Experiments before building
 
 1. **Reading usage from a headless run — done (2026-12-11).** The status line doesn't run in `-p`; `rate_limit_event`
    in stream-json gives both windows (§9). Extra usage is disabled.
@@ -431,6 +461,6 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
      downloaded Playwright into `/tmp`, lost after the run. The base image now has Node 22 and Playwright's Chromium.
      It gave no review point for a visible change; the build prompt now asks for one for anything I can see or hear.
 
-## 14. Open questions
+## 15. Open questions
 
 None at the moment. Night window, thresholds and buffer are starting values, to be adjusted from use and the metrics.

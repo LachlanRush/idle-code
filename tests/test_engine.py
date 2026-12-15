@@ -1270,3 +1270,128 @@ def test_builds_get_git_read_only(tmp_path):
     assert mount in claude.docker_args(cfg, p, "n", "img", tmp_path, readonly=False, hardware=True, attachments=None)
     assert mount not in claude.docker_args(cfg, p, "n", "img", tmp_path, readonly=True, hardware=False,
                                            attachments=None)
+
+
+# --- tools (SPEC.md §13) ---------------------------------------------------------------------------------------------
+
+def test_tools_parse():
+    from idle_code import tools
+    ts = tools.load()
+    assert {"deep-research", "business-plan"} <= set(ts)
+    r = ts["deep-research"]
+    assert [(s.name, s.kind) for s in r.stages] == [("Scope", "chat"), ("Research", "work"), ("Follow-up", "chat")]
+    assert r.folder == "docs/research" and r.owns("docs/research/x.md") and not r.owns("docs/researchx.md")
+    assert [s.kind for s in ts["business-plan"].stages] == ["chat", "work", "chat", "work", "chat"]
+    with pytest.raises(ValueError):
+        tools.parse("bad", "---\nname: Bad\n---\nno stages")
+
+
+def test_tool_chat_through_its_stages(setup, monkeypatch):
+    """A tool chat: sorted only for its title, its chat stage answered as Plan with the stage's instructions, Next
+    queues the work stage (tonight, not now), which writes the document in the repo, isn't deployed, records the
+    document under its reply, and moves on to the next stage, back in Plan. The page reads the document from dev."""
+    e, repo, origin, script = setup
+    e.cfg.projects["demo"].deploy = [{"run": "false"}]          # deploying would fail: it mustn't be tried
+    tid = e.new_ticket("demo", "is rust worth learning for embedded?", tool="deep-research")
+    assert db.thread(tid)["tool"] == "deep-research"
+    script.append({"kind": "triage", "data": {"kind": "build", "title": "Rust for embedded"}})   # sorting's mode ignored
+    e.chat_step()
+    t = db.thread(tid)
+    assert (t["state"], t["mode"], t["stage"]) == ("discussing", "ask", 0)
+    script.append({"kind": "ask", "data": {"reply": "Who's it for?"},
+                   "check": lambda prompt: (assert_in("stage 1 of 3: Scope (chat)", prompt),
+                                            assert_in("Next: Research", prompt))})
+    e.chat_step()
+    assert db.thread(tid)["state"] == "waiting"
+    assert engine.upcoming_stage(db.thread(tid)) == 1
+
+    e.next_stage(tid)
+    t = db.thread(tid)
+    assert (t["state"], t["mode"], t["stage"], t["now"]) == ("queued", "build", 1, 0)
+    assert db.messages(tid)[-1]["text"] == "Next: Research."
+    monkeypatch.setattr(budget, "in_night", lambda *a, **k: False)
+    assert e.next_build() is None                                # queued for tonight, like any build
+    e.run_now(tid)
+
+    def write(r):
+        (r / "docs" / "research").mkdir(parents=True)
+        (r / "docs" / "research" / "rust.md").write_text("# Rust\n\nYes.\n")
+    script.append({"kind": "build", "edit": write,
+                   "check": lambda prompt: assert_in("stage 2 of 3: Research (work)", prompt),
+                   "data": {"reply": "Report written", "finished": True, "then": "close", "review_point": "Read it"}})
+    assert e.build_step()
+    t = db.thread(tid)
+    assert (t["state"], t["mode"], t["stage"], t["review_state"]) == ("waiting", "ask", 2, None)
+    last = db.messages(tid)[-1]
+    assert last["text"] == "Report written" and last["docs"] == ["docs/research/rust.md"]
+    assert sh(origin, "git", "show", "dev:docs/research/rust.md").startswith("# Rust")
+    assert e.document(tid, "docs/research/rust.md").startswith("# Rust")
+    with pytest.raises(ValueError):
+        e.document(tid, "app.txt")                               # only documents this chat wrote
+    assert engine.upcoming_stage(t) is None                      # Follow-up is the last stage
+    with pytest.raises(ValueError):
+        e.next_stage(tid)
+
+    # Follow-up: a change to the document is a build in a chat stage; it stays at Follow-up, back in Plan.
+    script.append({"kind": "build", "edit": lambda r: (r / "docs" / "research" / "rust.md").write_text("# Rust\n\nNo.\n"),
+                   "check": lambda prompt: assert_in("I've asked for a change to the document", prompt),
+                   "data": {"reply": "Fixed", "finished": True, "then": "close", "review_point": None}})
+    e.add_message(tid, "section 1 is wrong", now=True)          # in Plan: answered, not built
+    script.insert(0, {"kind": "ask", "data": {"reply": "I'd change it"}})
+    e.chat_step()
+    e.build_it(tid, now=True)
+    script.insert(0, {"kind": "triage", "data": {"kind": "build"}})   # the ready check
+    e.chat_step()
+    assert e.build_step()
+    t = db.thread(tid)
+    assert (t["state"], t["mode"], t["stage"]) == ("waiting", "ask", 2)
+    assert e.document(tid, "docs/research/rust.md") == "# Rust\n\nNo.\n"
+
+
+def test_tool_work_stage_taken_back_to_plan_runs_on_next(setup):
+    """Back to Plan before its work stage ran: Next runs that stage, it doesn't skip it."""
+    e, repo, origin, script = setup
+    tid = e.new_ticket("demo", "a coffee cart", tool="business-plan")
+    script.append({"kind": "triage", "data": {"title": "Coffee cart"}})
+    script.append({"kind": "ask", "data": {"reply": "Where?"}})
+    e.chat_step(); e.chat_step()
+    e.next_stage(tid)
+    e.back_to_plan(tid)
+    t = db.thread(tid)
+    assert (t["state"], t["stage"]) in (("waiting", 1), ("discussing", 1))
+    db.update_thread(tid, state="waiting")
+    assert engine.upcoming_stage(db.thread(tid)) == 1
+    e.next_stage(tid)
+    assert (db.thread(tid)["state"], db.thread(tid)["stage"]) == ("queued", 1)
+
+
+def test_unknown_tool_refused(setup):
+    e, *_ = setup
+    with pytest.raises(ValueError):
+        e.new_ticket("demo", "x", tool="nope")
+
+
+def test_tool_chat_on_the_page(setup):
+    """The page: tools in the board, a new ticket with a tool, Next, and a document read from dev (no other file)."""
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    e, repo, origin, script = setup
+    c = TestClient(web.create_app(e))
+    b = c.get("/api/board").json()
+    assert {"slug": "deep-research", "label": "Deep research"}.items() <= next(
+        x for x in b["tools"] if x["slug"] == "deep-research").items()
+    assert c.post("/api/tickets", data={"project": "demo", "text": "x", "tool": "nope"}).status_code == 400
+    tid = c.post("/api/tickets", data={"project": "demo", "text": "rust?", "tool": "deep-research"}).json()["id"]
+    script += [{"kind": "triage", "data": {"title": "Rust"}}, {"kind": "ask", "data": {"reply": "Scope?"}}]
+    e.chat_step(); e.chat_step()
+    item = next(t for t in c.get("/api/board").json()["projects"][0]["answered"] if t["id"] == tid)
+    assert (item["tool"], item["stage"], item["next_stage"]) == ("deep-research", 0, 1)
+    assert c.post(f"/api/threads/{tid}/next").status_code == 200
+    assert c.post(f"/api/threads/{tid}/next").status_code == 409          # queued: nothing to go on to yet
+    e.run_now(tid)
+    script.append({"kind": "build", "edit": lambda r: ((r / "docs/research").mkdir(parents=True),
+                                                       (r / "docs/research/rust.md").write_text("# Rust\n")),
+                   "data": {"reply": "Done", "finished": True}})
+    e.build_step()
+    assert c.get(f"/api/threads/{tid}/doc", params={"path": "docs/research/rust.md"}).json()["text"] == "# Rust\n"
+    assert c.get(f"/api/threads/{tid}/doc", params={"path": "app.txt"}).status_code == 404

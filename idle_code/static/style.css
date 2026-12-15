@@ -279,6 +279,47 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .point input:focus { border-color: var(--faint); }
 .empty { color: var(--dim); font-size: 14px; padding: 30px 0; text-align: center; }
 
+/* Tools: the stages along the top of a tool chat, Next above the message box, the picked tool on a new one */
+.stage-line { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; font-size: 12.5px; color: var(--dim);
+  padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.stage-line svg { width: 14px; height: 14px; color: var(--brand); }
+.stage-line b { font-weight: 600; color: var(--text-2); margin-right: 4px; }
+.stage-line .steps { display: flex; flex-wrap: wrap; gap: 2px 6px; }
+.stage-line .done { color: var(--faint); }
+.stage-line .now { color: var(--text); font-weight: 600; }
+.stage-line .sep { color: var(--faint); }
+.next-stage { padding: 5px 12px; border-radius: 9px; background: var(--accent); color: var(--on-accent); font-size: 13px;
+  font-weight: 550; }
+.next-stage:hover:not(:disabled) { background: var(--accent-2); }
+.next-stage:disabled { opacity: .5; }
+.dock-status .next-stage + span { color: var(--faint); }
+.tool-pick:empty { display: none; }
+.tool-pick { margin-bottom: 8px; }
+.tool-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 4px 3px 9px; border-radius: 8px;
+  background: var(--accent-soft); color: var(--text); font-size: 13px; font-weight: 550; }
+.tool-chip svg { width: 13px; height: 13px; }
+.tool-chip button { display: grid; place-items: center; width: 20px; height: 20px; border-radius: 6px; color: var(--dim); }
+.tool-chip button:hover { background: var(--hover); color: var(--text); }
+.doc-chip { cursor: pointer; background: none; }
+
+/* The document reader: the whole document, formatted, with Quote in reply for a selected passage */
+.sheet-panel.doc-panel { width: min(860px, 100%); height: 100%; }
+.doc-body { flex: 1; overflow-y: auto; padding: 18px 28px 28px; font-family: var(--serif); font-size: 16.5px; line-height: 1.6;
+  color: var(--text); overflow-wrap: anywhere; }
+.doc-body .h1 { font-size: 1.6em; line-height: 1.25; margin-top: .4em; }
+.doc-body .h2 { font-size: 1.3em; line-height: 1.3; margin-top: 1.3em; }
+.doc-body .h3 { font-size: 1.1em; margin-top: 1.1em; }
+.doc-bar { display: flex; align-items: center; gap: 12px; padding: 12px 20px; border-top: 1px solid var(--line);
+  padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.doc-bar .meta { flex: 1; }
+.doc-bar .btn:disabled { opacity: .4; }
+.prose blockquote { margin-left: 0; padding: 2px 0 2px 14px; border-left: 3px solid var(--line-2); color: var(--text-2); }
+.prose hr { border: 0; border-top: 1px solid var(--line); margin: 1.2em 0; }
+.prose .table { overflow-x: auto; }
+.prose table { border-collapse: collapse; font-family: var(--sans); font-size: 13.5px; line-height: 1.45; }
+.prose th, .prose td { border: 1px solid var(--line-2); padding: 5px 10px; text-align: left; vertical-align: top; }
+.prose th { background: var(--side); font-weight: 600; }
+
 /* Report sheet: a small box, not a full list */
 .sheet-panel.small { width: min(520px, 100%); }
 .report-form { display: flex; flex-direction: column; gap: 12px; padding: 16px 20px 18px; }

@@ -9,8 +9,8 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import budget, db, projects_admin
-from .engine import VERSION, Engine, attachments_dir, editable
+from . import budget, db, projects_admin, tools
+from .engine import VERSION, Engine, attachments_dir, editable, upcoming_stage
 
 STATIC = Path(__file__).parent / "static"
 
@@ -95,7 +95,9 @@ def create_app(engine: Engine) -> FastAPI:
             for t in [t for t in open_threads if t["project"] == slug]:
                 msgs = db.messages(t["id"])
                 can_edit = editable(t, msgs)
-                item = {**{k: t[k] for k in ("id", "title", "ask", "mode", "state", "now", "resume", "created_at", "updated_at")},
+                item = {**{k: t[k] for k in ("id", "title", "ask", "mode", "state", "now", "resume", "created_at", "updated_at",
+                                             "tool", "stage")},
+                        "next_stage": upcoming_stage(t),           # a tool chat: the stage Next goes to (None: none)
                         "running": t["id"] in engine.running,      # a run is going on it
                         "can_stop": engine.can_stop(t),            # Stop works on it (running, or waiting to retry)
                         "limit_until": engine.held_until(t),       # held up by the usage limit until then (0: no)
@@ -108,7 +110,8 @@ def create_app(engine: Engine) -> FastAPI:
                         # dot. Never while it's queued, being checked or still thinking.
                         "unread": t["state"] == "waiting"
                                   and any(m["author"] != "me" and m["id"] > t["read_upto"] for m in msgs),
-                        "messages": [{**{k: m[k] for k in ("id", "author", "text", "details", "attachments", "created_at")},
+                        "messages": [{**{k: m[k] for k in ("id", "author", "text", "details", "attachments", "docs",
+                                                           "created_at")},
                                       "editable": m["id"] in can_edit} for m in msgs]}
                 # A new ticket is read in Open (most become chats); one submitted for build is checked in Queued,
                 # and bounces back to Open if there isn't enough to go on.
@@ -120,7 +123,8 @@ def create_app(engine: Engine) -> FastAPI:
             cols.append({"slug": slug, "pending": pending, "answered": answered,
                          "review": sum(1 for t in review if t["project"] == slug)})
         return {"projects": cols, "usage": budget.status(cfg), "status": engine.status, "version": VERSION,
-                "reports": cfg.reports if cfg.reports in cfg.projects else None, "login": engine.login_status()}
+                "reports": cfg.reports if cfg.reports in cfg.projects else None, "login": engine.login_status(),
+                "tools": tools.for_page()}
 
     # --- idle-code's Claude login: renewed on the page (a sign-in for idle-code's own account) ---
     @app.get("/api/login")
@@ -182,13 +186,17 @@ def create_app(engine: Engine) -> FastAPI:
 
     @app.post("/api/tickets")
     async def new_ticket(project: str = Form(...), text: str = Form(...), context: str = Form(""), now: bool = Form(False),
-                         files: list[UploadFile] | None = File(None)):
-        """A new ticket: from the page, or from a project's in-app feedback box (context = JSON)."""
+                         tool: str = Form(""), files: list[UploadFile] | None = File(None)):
+        """A new ticket: from the page, or from a project's in-app feedback box (context = JSON). tool: a tool chat
+        (picked in the + menu), worked through that tool's stages."""
         check_project(project)
         if not text.strip():
             raise HTTPException(400, "Empty ticket")
         ctx = json.loads(context) if context else None
-        tid = engine.new_ticket(project, text.strip(), ctx, await read_files(files), now)
+        try:
+            tid = engine.new_ticket(project, text.strip(), ctx, await read_files(files), now, tool=tool.strip())
+        except ValueError as e:
+            raise HTTPException(400, str(e))
         return {"id": tid}
 
     @app.get("/api/threads/{tid}")
@@ -245,6 +253,25 @@ def create_app(engine: Engine) -> FastAPI:
         except ValueError as e:
             raise HTTPException(409, str(e))
         return {"ok": True}
+
+    @app.post("/api/threads/{tid}/next")
+    def next_stage(tid: int):
+        """Next on a tool chat: on to its next stage (a work stage is queued like a build)."""
+        check_thread(tid)
+        try:
+            engine.next_stage(tid)
+        except ValueError as e:
+            raise HTTPException(409, str(e))
+        return {"ok": True}
+
+    @app.get("/api/threads/{tid}/doc")
+    def document(tid: int, path: str):
+        """A document this tool chat wrote, as it is now on the project's dev branch."""
+        check_thread(tid)
+        try:
+            return {"path": path, "text": engine.document(tid, path)}
+        except ValueError as e:
+            raise HTTPException(404, str(e))
 
     @app.post("/api/threads/{tid}/report")
     def report(tid: int, body: Comment):
