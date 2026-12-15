@@ -42,7 +42,7 @@ Out (unless I ask):
 
 - **Project**: a git repository plus its settings (§10). Shown as a tab; I order the tabs by priority. idle-code itself (the `reports` project) has no tab: the
   brand (✳ idle code) opens it, and it always comes first. Added from the
-  page with ＋ (§12): a new one, or an existing GitHub repo.
+  page with ＋ (§12): a new one, or an existing GitHub repo; − next to it takes one off the page (§12).
 - **Ticket**: one message from me (text, attachments, and the page/track context if it came from a feedback box, or
   the conversation it's about if it's a report).
 - **Thread**: a ticket and the replies I send in its chat (and review comments on it). It has one Claude session, one
@@ -324,9 +324,15 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
 
 - Top bar: the brand, which opens idle-code itself (with its dot, highlighted while open), a tab per other project, in my
   priority order (‹ › moves the current one), ＋
-  (add a project), and Review for the open tab's project (greyed out when it has nothing to check). No usage line, no keyboard hints, no header
+  (add a project), − (remove the open tab's project), and Review for the open tab's project (greyed out when it has nothing to check). No usage line, no keyboard hints, no header
   over the chat. No numbers on tabs; each has one dot: blue if a ticket has something I haven't read, else glowing
   orange if one is being checked, answered or built, else white if Open isn't empty.
+- **− Remove a project**: after a confirm, the open tab's project goes from the page and from config.toml, and nothing
+  else: its folder, GitHub repo, container network and chats stay. Its config.toml table (with the comments above it)
+  is kept in `removed/<slug>.toml` beside config.toml. Not while something is running on it; idle-code itself can't be removed.
+  ＋ lists removed projects (whose folder is still there) under the empty box as "Removed earlier"; picking one, or
+  typing its name or link, offers **Add back**: its table goes back into config.toml as it was (deploy, check and all),
+  and its tab comes back where it was, with its chats.
 - **＋ Add a project**: one box, "Name or GitHub link". The form grows to fit what's typed:
   - a **name** is a new project (tidied: lower case, dashes for spaces). Where, Work on, and its GitHub repo:
     Private (default) or Public. It always gets a GitHub repo (`gh` on this PC), with main and the work branch pushed.

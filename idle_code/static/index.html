@@ -76,6 +76,22 @@
     </div>
   </section>
 
+  <!-- − next to ＋: the open tab's project off the page. Nothing is deleted; ＋ adds it back as it was. -->
+  <section id="remove" class="sheet" hidden>
+    <div class="sheet-panel small">
+      <div class="sheet-head">
+        <div><div class="sheet-title">Remove <span id="remove-what"></span>?</div></div>
+        <button class="icon-btn" data-remove-cancel title="Cancel"><svg viewBox="0 0 20 20"><path d="M5.5 5.5l9 9M14.5 5.5l-9 9"/></svg></button>
+      </div>
+      <div class="add-form">
+        <div class="add-status">It goes from idle-code, and nothing is deleted: its folder, its GitHub repo and its chats all stay. To bring it back, use ＋ and pick it from the list, or paste its link.</div>
+        <div class="add-bar"><span class="add-error"></span>
+          <button type="button" class="btn ghost" data-remove-cancel>Cancel</button>
+          <button type="button" class="btn primary" data-remove-go>Remove</button></div>
+      </div>
+    </div>
+  </section>
+
   <!-- ＋ next to the tabs: one box for a name (a new project) or a GitHub link (an existing repo); the rest follows. -->
   <section id="add" class="sheet" hidden>
     <div class="sheet-panel small">
@@ -86,6 +102,7 @@
       <form class="add-form" autocomplete="off" data-kind="">
         <input type="text" name="text" class="add-text" placeholder="Name or GitHub link" spellcheck="false" autocapitalize="off">
         <div class="add-status"></div>
+        <div class="add-removed"></div>
         <div class="add-more" hidden>
           <div class="field where">
             <label>Where</label>

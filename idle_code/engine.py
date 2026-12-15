@@ -904,6 +904,34 @@ class Engine:
             self.chat_wake.set()
         return {"slug": p.slug, "thread": tid, "path": projects_admin.show(p.path)}
 
+    def remove_project(self, slug: str) -> dict:
+        """Remove on a tab: the project goes from the page and from config.toml, and nothing else. Its folder, GitHub
+        repo, container network and chats stay; its settings are kept aside, so ＋ can add it back as it was."""
+        with self.project_lock:
+            if slug not in self.cfg.projects:
+                raise projects_admin.Refused(f"No project {slug}")
+            if slug == self.cfg.reports:
+                raise projects_admin.Refused("idle-code itself can't be removed")
+            with self.run_lock:
+                busy = any((db.thread(tid) or {}).get("project") == slug for tid in self.running)
+            if busy or db.threads("project = ? AND state = 'building'", (slug,)):
+                raise projects_admin.Refused(f"Something is running on {slug}: try again when it's finished")
+            if not projects_admin.remove_from_config(slug):
+                raise projects_admin.Refused(f"{slug} isn't in config.toml, so it can't be removed from the page")
+            self.cfg.projects = {k: v for k, v in self.cfg.projects.items() if k != slug}   # a new dict, as in add
+        log.info("removed project %s from the page", slug)
+        return {"ok": True}
+
+    def add_back_project(self, slug: str) -> dict:
+        """＋ on a project removed earlier: back as it was, with its settings, tab position and chats."""
+        with self.project_lock:
+            p = projects_admin.add_back(self.cfg, slug)
+            self.cfg.projects = {**self.cfg.projects, p.slug: p}
+            db.init([p.slug])
+        self.chat_wake.set()
+        self.build_wake.set()
+        return {"slug": p.slug, "path": projects_admin.show(p.path)}
+
     def close(self, thread_id: int) -> None:
         """Resolve (ask mode) or ✕: off the board, nothing to build."""
         db.update_thread(thread_id, state="done", now=0)

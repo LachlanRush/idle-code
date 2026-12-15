@@ -271,3 +271,62 @@ def test_removed_project_goes_once_at_start(tmp_path, monkeypatch):
     e.cfg = config.load(path)
     e.drop_removed_projects()
     assert "tea-timer" in e.cfg.projects and "tea-timer" in config.load(path).projects
+
+
+# --- − next to ＋: removing a project from the page, and adding it back (#75) ----------------------------------------
+
+def test_remove_keeps_everything_and_adds_back_as_it_was(env, monkeypatch):
+    cfg, home, github, calls = env
+    monkeypatch.setenv("HOME", str(home))                 # config.toml has the folder as ~/Projects/thing
+    remote_repo(github, "thing")
+    here = home / "Projects" / "thing"
+    sh(home, "git", "clone", "-q", "git@github.com:owner/thing.git", str(here))
+    (here / ".gitignore").write_text(".env\n")
+    sh(here, "git", "add", ".gitignore"); sh(here, "git", "commit", "-qm", "ignore")
+    db.path().unlink(missing_ok=True)
+    db.init(list(cfg.projects))
+    e = engine.Engine(cfg)
+    e.add_project(pa.Request(text="https://github.com/owner/thing", branch="dev", look_over=False), True)
+    path = config.HOME_DIR / "config.toml"
+    path.write_text(path.read_text() + 'check = "true"   # added by hand\n')       # a setting ＋ never writes
+    with_it = path.read_text()
+    e.cfg.projects["thing"].check = "true"
+    tid = db.new_thread("thing", "waiting", "A chat")
+    order = db.project_order()
+
+    with pytest.raises(pa.Refused, match="itself"):
+        e.remove_project(cfg.reports)
+    db.update_thread(tid, state="building")
+    with pytest.raises(pa.Refused, match="running"):
+        e.remove_project("thing")
+    db.update_thread(tid, state="waiting")
+    e.remove_project("thing")
+    assert "thing" not in e.cfg.projects and "thing" not in config.load(path).projects
+    assert (here / ".git").is_dir() and db.thread(tid)["project"] == "thing"      # nothing deleted
+    assert not any(c[:3] == ("docker", "network", "rm") for c in calls)
+    assert pa.removed(e.cfg) == [{"slug": "thing", "path": "~/Projects/thing"}]
+    assert pa.lookup(e.cfg, "")["removed"] == [{"slug": "thing", "path": "~/Projects/thing"}]
+
+    # ＋ offers it back, by its link or its name; the ordinary Add refuses it
+    back = {"kind": "removed", "name": "thing", "found": "~/Projects/thing"}
+    assert pa.lookup(e.cfg, "https://github.com/Owner/Thing") == back
+    assert pa.lookup(e.cfg, "Thing") == back
+    with pytest.raises(pa.Refused, match="add it back"):
+        pa.plan(e.cfg, pa.Request(text="https://github.com/owner/thing"))
+
+    e.add_back_project("thing")
+    assert path.read_text() == with_it                                           # its settings exactly as they were
+    assert e.cfg.projects["thing"].check == "true" and db.project_order() == order
+    assert pa.removed(e.cfg) == [] and pa.lookup(e.cfg, "")["removed"] == []
+    with pytest.raises(pa.Refused):
+        e.add_back_project("thing")
+
+
+def test_removed_project_whose_folder_went_isnt_offered(env):
+    cfg, home, github, calls = env
+    gone = pa.removed_dir()
+    gone.mkdir()
+    (gone / "old.toml").write_text('[[projects]]\nslug = "old"\nshort = "o"\npath = "~/Projects/old"\nnetwork = "idle-old"\n')
+    assert pa.removed(cfg) == []
+    with pytest.raises(pa.Refused, match="isn't on this PC"):
+        pa.add_back(cfg, "old")

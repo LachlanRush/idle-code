@@ -12,6 +12,7 @@ const icon = (d, box = 20) => `<svg viewBox="0 0 ${box} ${box}"><path d="${d}"/>
 const I = {
   send: icon("M10 16V4M5 9l5-5 5 5"),
   plus: icon("M10 4.5v11M4.5 10h11"),
+  minus: icon("M4.5 10h11"),
   flag: icon("M5 17V3.5M5 4h9l-2 3.5 2 3.5H5"),
   clip: icon("M15.5 9.5l-5.8 5.8a3.5 3.5 0 01-5-5l6.4-6.4a2.3 2.3 0 013.3 3.3l-6.3 6.3a1.2 1.2 0 01-1.7-1.7l5.7-5.7"),
   x: icon("M5.5 5.5l9 9M14.5 5.5l-9 9"),
@@ -341,7 +342,8 @@ function draw() {
       ${esc(q.slug)}${tabDot(q)}</button>`).join("")
     + (tabs.length > 1 && i >= 0 ? `<button class="move" data-dir="-1" ${i ? "" : "disabled"} title="Higher priority">${I.left}</button>
       <button class="move" data-dir="1" ${i < tabs.length - 1 ? "" : "disabled"} title="Lower priority">${I.right}</button>` : "")
-    + `<button class="move add-proj" data-add title="Add a project">${I.plus}</button>`;
+    + `<button class="move add-proj" data-add title="Add a project">${I.plus}</button>`
+    + (i >= 0 ? `<button class="move add-proj" data-remove title="Remove ${esc(slug)} from idle-code">${I.minus}</button>` : "");
   // Review is per project: the open tab's points only, greyed out when it has nothing to check.
   const reviews = p ? p.review : 0;
   $("#review-btn").innerHTML = "Review" + (reviews ? ` <span class="badge">${reviews}</span>` : "");
@@ -664,6 +666,28 @@ function renderLogin() {
   if (L.state === "code" && !touch()) $("input", f).focus();
 }
 
+// ---------- −: remove a project from the page (nothing is deleted; ＋ adds it back) ----------
+function openRemove(slug) {
+  const s = $("#remove");
+  s.dataset.slug = slug;
+  $("#remove-what").textContent = slug;
+  $(".add-error", s).textContent = "";
+  $("[data-remove-go]", s).disabled = false;
+  s.hidden = false;
+}
+function closeRemove() { $("#remove").hidden = true; }
+async function removeProject() {
+  const s = $("#remove"), b = $("[data-remove-go]", s), slug = s.dataset.slug;
+  b.disabled = true;
+  try {
+    await post(`/api/projects/${encodeURIComponent(slug)}/remove`);
+    closeRemove();
+    localStorage.removeItem("tab");
+    history.replaceState(null, "", "#/");
+    await loadBoard();
+  } catch (e) { $(".add-error", s).textContent = errText(e); b.disabled = false; }
+}
+
 // ---------- ＋: add a project ----------
 // One box: a name means a new project, a GitHub link an existing repo (found on this PC, or downloaded). The form
 // grows to fit. Where and Work on are type-ahead boxes like a terminal (grey = the only match, Tab takes it; Tab with
@@ -685,14 +709,25 @@ async function openAdd() {
   renderAdd();
   branchChanged(false);
   whereChanged();
+  loadRemoved();
 }
 function closeAdd() { if (!A.busy) $("#add").hidden = true; }
+
+// Projects removed earlier (− next to ＋): listed under the empty box, a tap puts it in the box to add back.
+async function loadRemoved() {
+  const seq = A.seq, box = $(".add-removed", addForm());
+  let list = [];
+  try { list = (await api("/api/projects/lookup?q=")).removed || []; } catch {}
+  if (seq !== A.seq || $(".add-text", addForm()).value.trim()) return;
+  box.innerHTML = list.length ? `<div class="meta">Removed earlier</div>` + list.map((r) =>
+    `<button type="button" class="opt" data-again="${esc(r.slug)}" title="${esc(r.path)}">${esc(r.slug)}</button>`).join("") : "";
+}
 
 function lookupSoon() {
   clearTimeout(A.timer);
   const text = $(".add-text", addForm()).value.trim(), seq = ++A.seq;
   unwarn();
-  if (!text) { A.info = null; return renderAdd(); }
+  if (!text) { A.info = null; renderAdd(); return loadRemoved(); }
   const link = /^(https?:\/\/|ssh:\/\/|git@|(www\.)?github\.com\/)/i.test(text);
   if (link) { A.info = {kind: "existing", looking: true}; renderAdd(); }
   A.timer = setTimeout(async () => {
@@ -709,9 +744,11 @@ function renderAdd() {
   const f = addForm(), i = A.info, st = $(".add-status", f);
   const kind = i && !i.looking && !i.error ? i.kind : "";
   f.dataset.kind = kind || "";
+  if (i) $(".add-removed", f).innerHTML = "";
   st.className = "add-status" + (i?.error ? " bad" : "");
   st.innerHTML = !i ? "" : i.looking ? `<span class="spark">✳</span>Looking for it on this PC…`
     : i.error ? esc(i.error)
+    : i.kind === "removed" ? `${I.check}<b>${esc(i.name)}</b>, removed earlier, at <b>${esc(i.found)}</b>. It comes back as it was: its settings and chats`
     : i.kind === "new" ? `New project <b>${esc(i.name)}</b>`
     : i.found ? `${I.check}Found on this PC at <b>${esc(i.found)}</b>, so it's worked on there`
     : `Not on this PC yet: <b>${esc(i.name)}</b> is downloaded into the folder you pick`;
@@ -721,7 +758,7 @@ function renderAdd() {
     const main = $("[name=main]", f), keep = main.value;
     main.innerHTML = (i.branches || []).map((b) => `<option ${b === (keep && i.branches.includes(keep) ? keep : i.main) ? "selected" : ""}>${esc(b)}</option>`).join("");
   }
-  $(".add-go", f).textContent = A.warned ? "Go ahead" : kind === "existing" ? "Add" : "Create";
+  $(".add-go", f).textContent = A.warned ? "Go ahead" : goWord();
   syncAdd();
 }
 
@@ -740,8 +777,8 @@ function syncAdd() {
   pb.innerHTML = (A.ok.branch ? I.check : "") + (known ? "Select branch" : "Create branch");
   pb.classList.toggle("on", A.ok.branch);
   pb.disabled = branchBad;
-  $(".add-go", f).disabled = A.busy || !i?.kind || !!i.error || i.looking || (needWhere && !A.ok.where)
-    || (isNew ? branchBad : !A.ok.branch);
+  $(".add-go", f).disabled = A.busy || !i?.kind || !!i.error || i.looking
+    || (i.kind !== "removed" && ((needWhere && !A.ok.where) || (isNew ? branchBad : !A.ok.branch)));
 }
 
 // --- the type-ahead boxes ---
@@ -822,8 +859,9 @@ function unwarn() {
   A.warned = false;
   const f = addForm();
   $(".warn", f).hidden = true; $("[data-add-back]", f).hidden = true;
-  $(".add-go", f).textContent = A.info?.kind === "existing" ? "Add" : "Create";
+  $(".add-go", f).textContent = goWord();
 }
+const goWord = () => ({existing: "Add", removed: "Add back"})[A.info?.kind] ?? "Create";
 
 function addBody(confirm) {
   const f = addForm(), v = (n) => $(`[name=${n}]`, f);
@@ -839,6 +877,13 @@ async function submitAdd() {
   err.textContent = "";
   A.busy = true; syncAdd();
   try {
+    if (A.info.kind === "removed") {
+      go_.textContent = "Adding back…";
+      const r = await post(`/api/projects/${encodeURIComponent(A.info.name)}/add-back`);
+      A.busy = false; closeAdd();
+      await loadBoard();
+      return go(r.slug);
+    }
     if (!A.warned) {
       const {warnings} = await post("/api/projects", addBody(false));
       if (warnings.length) {
@@ -857,7 +902,7 @@ async function submitAdd() {
   } catch (e) {
     err.textContent = errText(e);
     if (A.warned) unwarn();
-    else go_.textContent = A.info?.kind === "existing" ? "Add" : "Create";
+    else go_.textContent = goWord();
   } finally { A.busy = false; syncAdd(); }
 }
 
@@ -931,6 +976,10 @@ document.addEventListener("click", async (e) => {
   if (el("[data-login-close]") || e.target.id === "login") return closeLogin();
   if (el("[data-login-start]")) return startLogin();
   if (el("[data-add]")) return openAdd();
+  if (el("[data-remove]")) return openRemove(slug);
+  if (el("[data-remove-cancel]") || e.target.id === "remove") return closeRemove();
+  if (el("[data-remove-go]")) return removeProject();
+  if (el("[data-again]")) { const t = $(".add-text", addForm()); t.value = el("[data-again]").dataset.again; t.focus(); return lookupSoon(); }
   if (el("[data-add-cancel]") || e.target.id === "add") return closeAdd();
   if (el("[data-add-back]")) { unwarn(); return; }
   if (el("[data-pick]")) {
@@ -1000,7 +1049,7 @@ document.addEventListener("click", async (e) => {
   if (pt && el(".no")) { const f = $("form", pt); f.hidden = false; $("input", f).focus(); return; }
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { closeMenus(); closeReport(); closeAdd(); if (!$("#login").hidden) closeLogin(); if (editing) cancelEdit(); }
+  if (e.key === "Escape") { closeMenus(); closeReport(); closeAdd(); closeRemove(); if (!$("#login").hidden) closeLogin(); if (editing) cancelEdit(); }
   // The edit box: Enter saves, Shift+Enter is a new line (on a phone Enter is too).
   if (enterSends(e) && e.target.closest?.(".edit-box")) { e.preventDefault(); saveEdit(); }
   // The report box too: Enter sends, Shift+Enter is a new line.

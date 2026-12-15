@@ -281,7 +281,11 @@ def current_branch(d: Path) -> str:
 
 def project_at(cfg: Config, path: Path | None = None, link: str = "") -> str | None:
     """The project already using this folder or repo, if any."""
-    for p in cfg.projects.values():
+    return using(cfg.projects.values(), path, link)
+
+
+def using(projects, path: Path | None = None, link: str = "") -> str | None:
+    for p in projects:
         if path and p.path.resolve() == path.resolve():
             return p.slug
         if link and p.path.is_dir() and is_repo(p.path):
@@ -291,15 +295,29 @@ def project_at(cfg: Config, path: Path | None = None, link: str = "") -> str | N
     return None
 
 
+def add_back_offer(cfg: Config, path: Path | None = None, link: str = "", slug: str = "") -> dict | None:
+    """What's typed in ＋ is a project removed earlier: the form offers to add it back as it was."""
+    gone = removed(cfg)
+    hit = next((r for r in gone if r["slug"] == slug), None) if slug else None
+    if not hit:
+        ps = [Project(slug=r["slug"], short="", path=Path(r["path"]).expanduser(), network="") for r in gone]
+        s = using(ps, path, link) if (path or link) else None
+        hit = next((r for r in gone if r["slug"] == s), None)
+    return {"kind": "removed", "name": hit["slug"], "found": hit["path"]} if hit else None
+
+
 def lookup(cfg: Config, text: str) -> dict:
     """What the ＋ form shows for what's typed: a new project's name, or an existing repo (found here or not)."""
     text = text.strip()
     if not text:
-        return {"kind": None}
+        return {"kind": None, "removed": removed(cfg)}
     if not is_link(text):
         name = tidy_name(text)
         if not name:
             return {"kind": "new", "name": "", "error": "Use letters or numbers in the name"}
+        back = add_back_offer(cfg, slug=name) if name not in cfg.projects else None
+        if back:
+            return back
         out = {"kind": "new", "name": name, "branches": ["main"], "main": "main"}
         if name in cfg.projects:
             out["error"] = f"There's already a project called {name}"
@@ -314,6 +332,9 @@ def lookup(cfg: Config, text: str) -> dict:
     taken = project_at(cfg, link=text)
     if taken:
         return out | {"error": f"That repo is already the project {taken}"}
+    back = add_back_offer(cfg, link=text)
+    if back:
+        return back
     found = find_repo(cfg, text)
     if found:
         taken = project_at(cfg, path=found)
@@ -384,6 +405,8 @@ def plan(cfg: Config, req: Request) -> Plan:
         raise Refused("Type a name or paste a GitHub link")
     if info.get("error"):
         raise Refused(info["error"])
+    if info["kind"] == "removed":
+        raise Refused(f"That's {info['name']}, removed earlier: add it back instead")
     name, branch = info["name"], req.branch.strip()
     if not valid_branch(branch):
         raise Refused(f"{branch!r} can't be a branch name")
@@ -535,10 +558,72 @@ def add_to_config(p: Project, how: str) -> Path:
     return path
 
 
+def removed_dir() -> Path:
+    """Projects taken off the page: each one's config.toml table, kept as it was (removed/<slug>.toml), for adding back."""
+    return config.HOME_DIR / "removed"
+
+
+def removed(cfg: Config) -> list[dict]:
+    """Projects removed from the page that can be added back: their folder is still on this PC, and nothing has taken
+    their name or folder since. Newest first."""
+    out = []
+    files = sorted(removed_dir().glob("*.toml"), key=lambda f: f.stat().st_mtime, reverse=True) \
+        if removed_dir().is_dir() else []
+    for f in files:
+        try:
+            p = load_block(f.read_text())
+        except Exception:
+            continue
+        if p.slug in cfg.projects or not is_repo(p.path) or project_at(cfg, path=p.path):
+            continue
+        out.append({"slug": p.slug, "path": show(p.path)})
+    return out
+
+
+def load_block(text: str) -> Project:
+    raw = tomllib.loads(text)["projects"][0]
+    return Project(**{**raw, "path": Path(raw["path"]).expanduser()})
+
+
+def removed_at(cfg: Config, path: Path) -> str | None:
+    """The removed project (that can be added back) whose folder this is."""
+    return next((r["slug"] for r in removed(cfg) if Path(r["path"]).expanduser().resolve() == path.resolve()), None)
+
+
+def add_back(cfg: Config, slug: str) -> Project:
+    """A removed project, back in config.toml exactly as it was (its deploy, check and the rest, comments and all)."""
+    f = removed_dir() / f"{slug}.toml"
+    if slug in cfg.projects:
+        raise Refused(f"{slug} is already a project")
+    if not f.exists():
+        raise Refused(f"{slug} wasn't removed from the page, so there's nothing to add back")
+    block = f.read_text()
+    p = load_block(block)
+    if not is_repo(p.path):
+        raise Refused(f"{show(p.path)} isn't on this PC any more")
+    taken = project_at(cfg, path=p.path)
+    if taken:
+        raise Refused(f"{show(p.path)} is already the project {taken}")
+    path = config.HOME_DIR / "config.toml"
+    if not path.exists():
+        raise Refused(f"No settings file at {path}")
+    old = path.read_text()
+    new = old + ("" if old.endswith("\n") else "\n") + ("" if old.endswith("\n\n") else "\n") + block
+    raw = tomllib.loads(new)
+    if [x["slug"] for x in raw.get("projects", [])].count(slug) != 1:
+        raise Refused(f"config.toml doesn't take {slug} cleanly")
+    tmp = path.with_suffix(".toml.new")
+    tmp.write_text(new)
+    tmp.replace(path)
+    f.unlink()
+    return p
+
+
 def remove_from_config(slug: str) -> Path | None:
     """Take the project's [[projects]] table out of config.toml (as text: the rest of the file, comments and all, stays;
-    so do the comment lines just above the table, which describe it). The old file is kept beside it. None when
-    there's no config.toml or the project isn't in it."""
+    so do the comment lines just above the table, which describe it). The old file is kept beside it, and the table
+    (with the comments just above it) in removed/<slug>.toml, for adding it back. None when there's no config.toml or
+    the project isn't in it."""
     path = config.HOME_DIR / "config.toml"
     if not path.exists():
         return None
@@ -569,6 +654,8 @@ def remove_from_config(slug: str) -> Path | None:
         want = {**raw, "projects": [x for x in raw["projects"] if x.get("slug") != slug]}
         if got == want:
             path.with_name(f"config.toml.before-removing-{slug}").write_text(old)
+            removed_dir().mkdir(exist_ok=True)
+            (removed_dir() / f"{slug}.toml").write_text("".join(lines[start:end]).rstrip("\n") + "\n")
             tmp = path.with_suffix(".toml.new")
             tmp.write_text(new)
             tmp.replace(path)

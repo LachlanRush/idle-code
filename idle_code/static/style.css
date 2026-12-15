@@ -314,6 +314,10 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .add-form .add-text { font-size: 16px; padding: 10px 13px; }
 .add-status { font-size: 13.5px; color: var(--text-2); overflow-wrap: anywhere; }
 .add-status:empty { display: none; }
+.add-removed { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.add-removed:empty { display: none; }
+.add-removed .meta { width: 100%; }
+.add-form[data-kind=removed] .field, .add-form[data-kind=removed] .checks { display: none; }
 .add-status.bad { color: var(--brand); }
 .add-status svg { width: 14px; height: 14px; color: var(--ok); vertical-align: -2px; margin-right: 6px; }
 .add-status .spark { font-size: 15px; margin-right: 6px; }

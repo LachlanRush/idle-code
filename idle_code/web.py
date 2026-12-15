@@ -166,6 +166,20 @@ def create_app(engine: Engine) -> FastAPI:
         except projects_admin.Refused as e:
             raise HTTPException(400, str(e))
 
+    @app.post("/api/projects/{slug}/remove")
+    def remove_project(slug: str):
+        try:
+            return engine.remove_project(slug)
+        except projects_admin.Refused as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/projects/{slug}/add-back")
+    def add_back_project(slug: str):
+        try:
+            return engine.add_back_project(slug)
+        except projects_admin.Refused as e:
+            raise HTTPException(400, str(e))
+
     @app.post("/api/tickets")
     async def new_ticket(project: str = Form(...), text: str = Form(...), context: str = Form(""), now: bool = Form(False),
                          files: list[UploadFile] | None = File(None)):
