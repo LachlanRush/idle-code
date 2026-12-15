@@ -104,13 +104,16 @@ function findThread(p, id) { return p && id != null ? [...p.answered, ...p.pendi
 // ---------- the lists ----------
 // Being checked, answered or built: a glowing orange dot (the word is only its tooltip). Held up by the usage limit
 // isn't busy: nothing's being done for it until the limit resets.
-const busyWord = (t) => t.limit_until ? "" : t.state === "building" ? "Running" : t.state === "discussing" ? "Thinking" : t.state === "triage" ? "Checking" : "";
+const busyWord = (t) => t.limit_until || t.login_hold || t.retry ? "" : t.state === "building" ? "Running" : t.state === "discussing" ? "Thinking" : t.state === "triage" ? "Checking" : "";
 // When the limit resets: "7:21 pm", or "Sat 2:01 pm" when that's not today.
 function whenText(at) {
   const d = new Date(at * 1000), time = d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" });
   return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString("en-AU", { weekday: "short" })} ${time}`;
 }
 const limitText = (t) => `Usage limit reached · carries on at ${whenText(t.limit_until)}`;
+const LOGIN_TEXT = "Waiting for Claude login to be renewed";
+const retryText = (t) => `Couldn't ${t.state === "triage" ? "check" : "answer"}${t.retry.error ? ": " + t.retry.error : ""} · tries again at ${whenText(t.retry.at)}`;
+const renewLink = `<button class="link" data-login>Renew</button>`;
 // The next build, held back by the budget: "Today's share of the week is used up · carries on at 10:00 pm".
 const budgetText = (t) => {
   const why = t.budget_wait.why;
@@ -133,8 +136,9 @@ function item(t, sel, arrived) {
   // Running, or cut off part-way: it stays at the top of Queued, so it isn't dragged.
   const fixed = t.state === "building" || (!open && t.resume);
   // The dot has its own spot on the right, halfway down, so ⚡ and ✕ (top right) never move it.
+  const held = t.limit_until ? limitText(t) : t.login_hold ? LOGIN_TEXT : t.retry ? retryText(t) : "";
   const dot = busy ? `<span class="dot busy" title="${busy}"></span>`
-    : t.limit_until ? `<span class="dot limit" title="${esc(limitText(t))}"></span>` : t.unread ? `<span class="dot unread" title="Unread"></span>` : "";
+    : held ? `<span class="dot limit" title="${esc(held)}"></span>` : t.unread ? `<span class="dot unread" title="Unread"></span>` : "";
   return `<div class="item ${t.id === sel ? "on" : ""} ${arrived ? "arrived" : ""} ${dot ? "has-dot" : ""}" data-open="${t.id}" ${fixed ? "data-fixed" : ""} role="button" tabindex="0">
       ${dot}<div class="item-title"><span class="t">${esc(titleOf(t))}</span>
         ${canNow || canClose ? `<span class="acts">
@@ -183,15 +187,17 @@ function renderThread(p, t) {
   if (editing && !t.messages.some((m) => m.id === editing.id && m.editable)) editing = null;   // left it, or it went to build
   // Only redraw the chat when it changed, so scrolling and selecting text aren't disturbed by the refresh.
   const last = t.messages[t.messages.length - 1];
-  const sig = [t.id, t.state, t.messages.length, last?.id, t.limit_until,
+  const sig = [t.id, t.state, t.messages.length, last?.id, t.limit_until, t.login_hold, t.retry?.at,
     t.messages.map((m) => `${m.id}${m.editable ? "e" : ""}${m.text.length}`).join(","), editing?.id ?? ""].join(":");
   let scroll = false;
   if (msgs.dataset.sig !== sig) {
     const [prevId, , , prevLast] = (msgs.dataset.sig || "").split(":");
     const sameThread = prevId === String(t.id);
     const atBottom = msgs.scrollHeight - msgs.scrollTop - msgs.clientHeight < 60;
-    const tail = t.limit_until && (t.state === "discussing" || t.state === "triage")
-      ? `<div class="thinking limit">${I.pause}${esc(limitText(t))}</div>`
+    const chatting = t.state === "discussing" || t.state === "triage";
+    const tail = t.limit_until && chatting ? `<div class="thinking limit">${I.pause}${esc(limitText(t))}</div>`
+      : t.login_hold && chatting ? `<div class="thinking limit">${I.pause}${LOGIN_TEXT}${renewLink}</div>`
+      : t.retry ? `<div class="thinking limit">${I.pause}<span>${esc(retryText(t))}</span></div>`
       : t.state === "discussing" ? `<div class="thinking"><span class="spark">✳</span>Thinking…</div>`
       : t.state === "triage" ? `<div class="thinking"><span class="spark">✳</span>Checking…</div>` : "";
     msgs.innerHTML = `<div class="messages-inner">${t.messages.map((m) => message(m, p.slug, sameThread && m.id > +prevLast)).join("")}${tail}</div>`;
@@ -268,7 +274,7 @@ function syncDock(t) {
   const send = $(".send", form);
   // While it's Thinking, Checking or Running, and I'm not typing: Stop. (Typing: sent for after the current run.)
   // Switched to Build while a Plan answer is coming: Build, which drops that answer and builds instead.
-  const stop = !!t?.running && !text && !(t.state === "discussing" && mode === "build");
+  const stop = !!t?.can_stop && !text && !(t.state === "discussing" && mode === "build");
   if (form.dataset.stop !== (stop ? "1" : "")) { form.dataset.stop = stop ? "1" : ""; send.innerHTML = stop ? I.stop : I.send; }
   send.classList.toggle("stop", stop);
   send.disabled = stop ? false
@@ -277,6 +283,7 @@ function syncDock(t) {
     : mode === "ask" && waiting ? "Back to Plan" : mode === "build" ? "Build" : "Send";
   const status = $(".dock-status", dock);
   status.innerHTML = t && notices[t.id] ? notices[t.id] : !waiting ? "" : t.limit_until ? `${I.pause}${esc(limitText(t))}`
+    : t.login_hold ? `${I.pause}${LOGIN_TEXT}${renewLink}`
     : t.state === "building" ? `<span class="spark">✳</span>Working on it`
     : t.budget_wait ? `${t.now ? I.bolt : I.moon}${esc(budgetText(t))}${t.now ? "" : `<button class="link" data-now="${t.id}">Run now</button>`}`
     : t.now ? `${I.bolt}Runs next`
@@ -315,6 +322,7 @@ function syncPulses() {
 function draw() {
   if (drag) { drag.missed = true; return; }    // not under my finger (it may become a drag): drawn when I let go
   if (!board) return;
+  renderLoginBar();
   const slugs = board.projects.map((p) => p.slug);
   let {slug, sel, chat} = where();
   // idle-code itself has no tab: the brand opens it, and it's always built first (the server puts it first).
@@ -517,7 +525,7 @@ const note = (t, text) => t.messages.push({id: (t.messages.at(-1)?.id ?? 0) + 0.
 
 async function stopRun(id) {
   locally(id, (t) => {
-    t.running = false;
+    t.running = t.can_stop = false; t.retry = null; t.login_hold = false;
     if (t.state === "triage") t.mode = "ask";        // stopped while it was checked: back in Plan
     t.state = "waiting"; t.now = 0;
     note(t, "Stopped.");
@@ -596,6 +604,64 @@ async function sendReport() {
     await loadBoard();
   } catch (err) { alert("Couldn't report: " + err.message); }
   finally { btn.disabled = false; }
+}
+
+// ---------- Renew login: a sign-in for idle-code's own Claude account ----------
+// A bar under the tabs when the login was refused (nothing runs until it's renewed) or runs out within two weeks.
+// Renew opens a sheet: idle-code starts a sign-in and gives its link; I sign in as idle-code's account, paste the code
+// the page shows, and idle-code tries the new login, saves it and carries on with everything that was waiting.
+const dayText = (at) => new Date(at * 1000).toLocaleDateString("en-AU", {day: "numeric", month: "short", year: "numeric"});
+function renderLoginBar() {
+  const l = board.login || {}, bar = $("#login-bar");
+  const text = l.needed ? `${I.pause}<span title="${esc(l.needed)}">idle-code's Claude login stopped working, so nothing runs until it's renewed.</span>`
+    : l.expiring && l.expires ? `${I.pause}<span>idle-code's Claude login runs out on ${dayText(l.expires)}.</span>` : "";
+  bar.hidden = !text;
+  const html = text ? `${text}<button class="btn primary" data-login>Renew login</button>` : "";
+  if (bar.dataset.html !== html) { bar.innerHTML = html; bar.dataset.html = html; }
+}
+const L = {state: "idle", url: "", error: ""};
+async function openLogin() {
+  $("#login").hidden = false;
+  const s = board?.login?.renewal;
+  if (s && (s.state === "code" || s.state === "done")) { Object.assign(L, s); return renderLogin(); }
+  startLogin();
+}
+async function startLogin() {
+  Object.assign(L, {state: "starting", url: "", error: ""});
+  renderLogin();
+  try { Object.assign(L, await post("/api/login/start")); } catch (err) { Object.assign(L, {state: "failed", error: errText(err)}); }
+  renderLogin();
+}
+async function sendCode() {
+  const input = $("#login input[name=code]"), code = input?.value.trim();
+  if (!code || L.state !== "code") return input?.focus();
+  Object.assign(L, {state: "finishing"});
+  renderLogin();
+  try { Object.assign(L, await post("/api/login/code", {code})); } catch (err) { Object.assign(L, {state: "failed", error: errText(err)}); }
+  renderLogin();
+  if (L.state === "done") loadBoard();
+}
+function closeLogin() {
+  if (L.state === "finishing") return;               // it's saving the new login: wait for it
+  $("#login").hidden = true;
+  if (L.state === "code" || L.state === "starting") post("/api/login/cancel").catch(() => {});
+  L.state = "idle";
+}
+function renderLogin() {
+  const f = $("#login form"), wait = (text) => `<div class="add-status"><span class="spark">✳</span>${text}</div>`;
+  f.innerHTML = L.state === "starting" ? wait("Starting a sign-in…")
+    : L.state === "code" ? `<ol class="login-steps">
+        <li>Open the sign-in page, signed in to Claude as <b>idle-code's account</b> (a private window if this browser has yours), and press Authorize.
+          <div><a class="btn ghost" href="${esc(L.url)}" target="_blank" rel="noopener">${I.open}Open sign-in page</a></div></li>
+        <li>Paste the code it shows you.
+          <div class="login-code"><input type="text" name="code" placeholder="Code" spellcheck="false" autocapitalize="off" autocomplete="off">
+            <button type="submit" class="btn primary">Finish</button></div></li></ol>`
+    : L.state === "finishing" ? wait("Signing in and trying the new login…")
+    : L.state === "done" ? `<div class="add-status">${I.check}Renewed. Everything that was waiting carries on now.</div>
+        <div class="report-bar"><span class="meta"></span><button type="button" class="btn primary" data-login-close>Close</button></div>`
+    : `<div class="add-status bad">${esc(L.error || "The sign-in failed.")}</div>
+        <div class="report-bar"><span class="meta"></span><button type="button" class="btn primary" data-login-start>Try again</button></div>`;
+  if (L.state === "code" && !touch()) $("input", f).focus();
 }
 
 // ---------- ＋: add a project ----------
@@ -861,6 +927,9 @@ document.addEventListener("click", async (e) => {
   if (el("[data-pick-files]")) return $("input[type=file]", el(".plus-wrap")).click();
   if (el("[data-report]")) return openReport();
   if (el("[data-report-cancel]") || e.target.id === "report") return closeReport();
+  if (el("[data-login]")) return openLogin();
+  if (el("[data-login-close]") || e.target.id === "login") return closeLogin();
+  if (el("[data-login-start]")) return startLogin();
   if (el("[data-add]")) return openAdd();
   if (el("[data-add-cancel]") || e.target.id === "add") return closeAdd();
   if (el("[data-add-back]")) { unwarn(); return; }
@@ -931,7 +1000,7 @@ document.addEventListener("click", async (e) => {
   if (pt && el(".no")) { const f = $("form", pt); f.hidden = false; $("input", f).focus(); return; }
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { closeMenus(); closeReport(); closeAdd(); if (editing) cancelEdit(); }
+  if (e.key === "Escape") { closeMenus(); closeReport(); closeAdd(); if (!$("#login").hidden) closeLogin(); if (editing) cancelEdit(); }
   // The edit box: Enter saves, Shift+Enter is a new line (on a phone Enter is too).
   if (enterSends(e) && e.target.closest?.(".edit-box")) { e.preventDefault(); saveEdit(); }
   // The report box too: Enter sends, Shift+Enter is a new line.
@@ -949,6 +1018,7 @@ document.addEventListener("submit", async (e) => {
   if (e.target.closest(".edit-box")) return saveEdit();
   if (e.target.closest("#report")) return sendReport();
   if (e.target.closest("#add")) return submitAdd();
+  if (e.target.closest("#login")) return sendCode();
   const pt = e.target.closest(".point");
   if (!pt) return;
   const text = $("input", e.target).value.trim();

@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import budget, claude, db, gitops, projects_admin
+from . import budget, claude, db, gitops, login, projects_admin
 from .config import DATA_DIR, REPO, Config, Project
 
 log = logging.getLogger("idle-code")
@@ -85,6 +85,9 @@ class Engine:
         # Hitting the usage limit (account-wide) pauses everything until it resets; kept across a restart.
         self.chat_paused_until = self.builds_paused_until = float(db.kv_get("limit_until") or 0)
         self.backoff: dict[int, float] = {}
+        self.failures: dict[int, str] = {}     # thread id → why its last sorting, check or Plan answer failed (retried)
+        # idle-code's Claude login refused (revoked or expired): nothing runs until it's renewed on the page.
+        self.renewal = login.Renewal(cfg, on_saved=self.login_renewed)
         self.budget_wait: dict = {}            # the next build, held back by the budget: {id, why, at}
         self.status = {"chat": "idle", "build": "idle", "gate": ""}
         self.lock = threading.Lock()          # one review session at a time, and not during a build's git work
@@ -198,7 +201,7 @@ class Engine:
             for w in (self.chat_wake, self.build_wake, self.feedback_wake):
                 w.set()
             self.status["build"] = "restarting onto a new version when the current run finishes"
-            while self.busy or self.chatting or self.lock.locked():
+            while self.busy or self.chatting or self.lock.locked() or self.renewal.active():
                 time.sleep(1)
             RESTART_FLAG.unlink(missing_ok=True)
             log.info("restarting onto the new version")
@@ -232,6 +235,8 @@ class Engine:
                 self.stopped.discard(mine)
         # Stopped: what I was shown when I pressed Stop holds, even if it had just finished as the kill came.
         r.stopped = r_stopped
+        if r.auth_failed and not r.stopped:
+            self._login_lost(r)
         if r.reading:
             db.add_reading(r.reading)
         outcome = "ok" if r.ok else ("stopped" if r.stopped else "limit" if r.limit_hit else
@@ -269,19 +274,71 @@ class Engine:
         """For the page: when a thread held up by the usage limit carries on (0: it isn't). A held thread isn't
         being worked on, so it isn't shown as Thinking, Checking or Running."""
         until = self.limit_until()
-        if not until or t["id"] in self.running:
-            return 0.0
+        return until if until and self._would_run(t) else 0.0
+
+    def _would_run(self, t: dict) -> bool:
+        """It would be sorted, checked, answered or built now if nothing held it up (and it isn't running)."""
+        if t["id"] in self.running:
+            return False
         if t["state"] in ("triage", "discussing"):
-            return until
-        if t["state"] == "queued" and (t["now"] or budget.in_night(self.cfg)):
-            return until
-        return 0.0
+            return True
+        return t["state"] == "queued" and bool(t["now"] or budget.in_night(self.cfg))
+
+    # --- idle-code's Claude login --------------------------------------------------------------------------------------
+
+    def login_needed(self) -> str:
+        """Why the login was refused, while it waits to be renewed ("" when it works)."""
+        return db.kv_get("login_needed") or ""
+
+    def held_by_login(self, t: dict) -> bool:
+        return bool(self.login_needed()) and self._would_run(t)
+
+    def _login_lost(self, r: claude.Result) -> None:
+        """A run was refused for its login: everything waits for a renewal on the page. Not if the login has been
+        renewed since that run started (it ran with the old one): then it just runs again."""
+        if r.used_token and r.used_token != claude.token_id(claude.token(self.cfg)):
+            return
+        if not self.login_needed():
+            log.warning("Claude login refused: %s", r.error[:300])
+        db.kv_set("login_needed", (r.error or "the login was refused").strip()[:300])
+        self.status["gate"] = "waiting for Claude login to be renewed"
+
+    def login_renewed(self) -> None:
+        """A new login is saved: everything held for it carries on straight away."""
+        db.kv_set("login_needed", "")
+        self.backoff.clear()
+        self.failures.clear()
+        self.status["gate"] = ""
+        log.info("Claude login renewed: carrying on")
+        self.chat_wake.set()
+        self.build_wake.set()
+
+    def login_status(self) -> dict:
+        """For the page: whether the login needs renewing (refused, or running out soon), and any sign-in under way."""
+        expires = login.expires_at(self.cfg)
+        return {"needed": self.login_needed(), "expires": expires,
+                "expiring": bool(expires) and expires - time.time() < login.WARN_BEFORE_S,
+                "renewal": self.renewal.snapshot()}
+
+    def retry_info(self, t: dict) -> dict | None:
+        """For the page: a sorting, check or Plan answer that failed and is tried again later: why, and when."""
+        at = self.backoff.get(t["id"], 0)
+        if at <= time.time() or t["id"] in self.running or t["state"] not in ("triage", "discussing"):
+            return None
+        return {"at": at, "error": self.failures.get(t["id"], "")}
+
+    def can_stop(self, t: dict) -> bool:
+        """Stop works on it: it's running, or it's a chat waiting to be tried again (a failure, or the login)."""
+        if t["id"] in self.running:
+            return True
+        waiting = self.retry_info(t) or self.held_by_login(t) or self.held_until(t)
+        return bool(waiting) and (t["state"] == "discussing" or (t["state"] == "triage" and bool(t["title"])))
 
     # --- sorting new tickets ------------------------------------------------------------------------------------------
 
     def _next_chat(self, skip=()) -> tuple | None:
         """The next sorting, check or Plan answer that's due: (what does it, its thread)."""
-        if time.time() < self.chat_paused_until:
+        if time.time() < self.chat_paused_until or self.login_needed():
             return None
         for state, fn in (("triage", self.triage), ("discussing", self.discuss)):
             for t in db.threads(f"state = '{state}'"):
@@ -320,6 +377,7 @@ class Engine:
                 raise
             log.exception("chat run failed for #%s", t["id"])
             self.backoff[t["id"]] = time.time() + 600
+            self.failures[t["id"]] = "idle-code hit an error running it"
         finally:
             with self.chat_lock:
                 self.chatting.pop(t["id"], None)
@@ -335,7 +393,8 @@ class Engine:
         with self.chat_lock:
             doing = [w for w in self.chatting.values() if w != "starting"]
         paused = (f"paused by the usage limit until {fmt_time(self.chat_paused_until)}"
-                  if time.time() < self.chat_paused_until else "")
+                  if time.time() < self.chat_paused_until else
+                  "waiting for Claude login to be renewed" if self.login_needed() else "")
         self.status["chat"] = ", ".join(doing + ([paused] if paused else [])) or "idle"
 
     def discuss(self, t: dict) -> None:
@@ -366,6 +425,7 @@ class Engine:
                 return
             # Only what it was given: anything I sent meanwhile is answered next.
             db.given_to_plan([m["id"] for m in msgs], t["session_id"])
+            self.failures.pop(t["id"], None)
             d = r.data or {}
             db.add_message(t["id"], "claude",
                            (d.get("reply") or claude.without_json(r.text)).strip()[:4000] or "(no reply)")
@@ -450,8 +510,11 @@ class Engine:
     def _chat_failed(self, t: dict, r: claude.Result) -> None:
         if r.limit_hit:
             self._hit_limit(r)
+        elif r.auth_failed:
+            pass                                      # held for the login (_record): no retries until it's renewed
         else:
             self.backoff[t["id"]] = time.time() + 600
+            self.failures[t["id"]] = (r.error or "it failed").strip().splitlines()[0][:200]
             log.warning("chat run failed for #%s: %s", t["id"], r.error[:300])
 
     # --- runs: one at a time, at night or now; each answers or builds ------------------------------------------------
@@ -476,6 +539,10 @@ class Engine:
         self._reset_attempts_daily()
         if time.time() < self.builds_paused_until:
             self.status["gate"] = f"paused by the usage limit until {fmt_time(self.builds_paused_until)}"
+            return False
+        if self.login_needed():
+            self.status["gate"] = "waiting for Claude login to be renewed"
+            self.budget_wait = {}
             return False
         t = self.next_build()
         if not t:
@@ -543,6 +610,13 @@ class Engine:
         r = self._build_run(t, p, prompt)
 
         while True:
+            if r.auth_failed and not r.stopped:   # the login was refused: back in Queued until it's renewed
+                worked = r.started_work or gitops.has_changes(p)
+                db.update_thread(t["id"], state="queued", **({"resume": 1} if worked else {}))
+                if r.started_work:
+                    db.add_message(t["id"], "idle", "Claude's login stopped working part-way through this build; it "
+                                                    "carries on once the login is renewed.")
+                return
             if r.stopped:          # Stop (already back in Open): the work so far is parked for when it carries on
                 stashed = gitops.stash(p, t["id"])
                 if stashed:
@@ -606,6 +680,9 @@ class Engine:
         r = self._record("build", t, p, model, lambda logfile, on_start: claude.run(
             self.cfg, p, kind="build", prompt=prompt, system=system, model=model, session_id=t["session_id"],
             attachments=attachments_dir(p.slug), timeout_s=timeout, log_path=logfile, on_start=on_start))
+        r.started_work = not r.auth_failed or (r.turns or 0) > 1
+        if not r.started_work:                    # refused before it did anything: as if it never ran
+            return r
         if r.timed_out and timeout < full:
             r.night_cut = True
             r.error = f"the night ended at {self.cfg.night_end}"
@@ -740,14 +817,20 @@ class Engine:
         is put aside for when it carries on. Either way it's back in Open, waiting on me, straight away: the run
         winds up in the background (a build stashes its work when its container has gone)."""
         with self.edit_lock:                      # not halfway through a Plan answer being written
+            t = db.thread(thread_id)
             with self.run_lock:
                 run = self.running.pop(thread_id, None)
-                if not run:
+                if run:
+                    self.stopped.add(run[0])
+                elif not self.can_stop(t):
                     raise ValueError("Nothing is running on this ticket that can be stopped")
-                self.stopped.add(run[0])
+            kind = run[1] if run else t["state"]
+            self.backoff.pop(thread_id, None)     # waiting to be tried again (a failure, or the login): not any more
+            self.failures.pop(thread_id, None)
             db.add_message(thread_id, "idle", "Stopped.")
-            db.update_thread(thread_id, state="waiting", now=0, **({"mode": "ask"} if run[1] == "triage" else {}))
-        self._kill(run[0])
+            db.update_thread(thread_id, state="waiting", now=0, **({"mode": "ask"} if kind == "triage" else {}))
+        if run:
+            self._kill(run[0])
 
     def _take_run(self, thread_id: int) -> bool:
         """An edit, or Build sent while a Plan answer is coming: the run on this ticket is killed, its result unused."""

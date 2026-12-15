@@ -1,6 +1,7 @@
 """Running Claude Code inside a project's container (SPEC.md §7, §11) and reading what comes back."""
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -30,6 +31,9 @@ class Result:
     timed_out: bool = False
     night_cut: bool = False             # a night build stopped because the night ended (not a failure)
     stopped: bool = False               # I stopped it (the page's Stop button)
+    auth_failed: bool = False           # idle-code's Claude login was refused (revoked or expired): renew it
+    used_token: str = ""                # which login it ran with (token_id), so a refusal of an old one is ignored
+    started_work: bool = True           # a build got going (not refused at its first request)
     error: str = ""
     log: str = ""
 
@@ -46,6 +50,8 @@ def reading_from_event(ev: dict) -> dict:
 
 
 LIMIT_TEXT = re.compile(r"(hit your (\w+ )?limit|usage limit reached|rate limit)", re.I)
+AUTH_TEXT = re.compile(r"(failed to authenticate|oauth token (has )?(been )?(revoked|expired)|invalid api key|"
+                       r"please run /login|not logged in)", re.I)
 
 
 def parse_stream(lines) -> Result:
@@ -61,6 +67,9 @@ def parse_stream(lines) -> Result:
         t = ev.get("type")
         if ev.get("session_id"):
             r.session_id = ev["session_id"]
+        if ev.get("error") == "authentication_failed" or ev.get("api_error_status") == 401 \
+                or ev.get("api_error_type") == "authentication_error":
+            r.auth_failed = True
         if t == "rate_limit_event":
             r.reading = reading_from_event(ev)
             if r.reading.get("status") == "rejected":
@@ -74,6 +83,10 @@ def parse_stream(lines) -> Result:
                 r.error = r.text or ev.get("subtype", "error")
                 if LIMIT_TEXT.search(r.error):
                     r.limit_hit = True
+                if AUTH_TEXT.search(r.error):
+                    r.auth_failed = True
+    if r.ok:                                  # a refusal it got past (retried): it ran
+        r.auth_failed = False
     r.data = final_json(r.text)
     return r
 
@@ -105,7 +118,21 @@ def without_json(text: str) -> str:
 
 
 def token(cfg: Config) -> str:
-    return cfg.token_file.read_text().strip()
+    try:
+        return cfg.token_file.read_text().strip()
+    except FileNotFoundError:
+        return ""
+
+
+def token_id(tok: str) -> str:
+    """A short fingerprint of a login token: tells two apart without keeping or showing either."""
+    return hashlib.sha256(tok.encode()).hexdigest()[:12] if tok else ""
+
+
+def login_network(cfg: Config) -> str:
+    """A network with the open internet, for runs that belong to no project (the login and its test)."""
+    p = cfg.projects.get(cfg.reports) or next(iter(cfg.projects.values()), None)
+    return p.network if p else "bridge"
 
 
 def project_image(cfg: Config, p: Project) -> tuple[str, str]:
@@ -198,7 +225,8 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
              "cd /work && " + claude + " </dev/null")
     cmd = docker_args(cfg, p, name, image, run_dir, readonly=readonly, hardware=(kind == "build"),
                       attachments=attachments) + ["bash", "-c", inner]
-    env = {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": token(cfg)}
+    tok = token(cfg)
+    env = {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": tok}
     log_path = log_path or (cfgmod.DATA_DIR / "logs" / f"{name}.jsonl")
     log_path.parent.mkdir(parents=True, exist_ok=True)
     timed_out = False
@@ -219,6 +247,7 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
         r = parse_stream(log)
     r.log = str(log_path)
     r.timed_out = timed_out
+    r.used_token = token_id(tok)
     if timed_out:
         r.ok = False
         r.error = f"stopped after {timeout_s // 60} minutes"
@@ -229,9 +258,18 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
 
 def probe(cfg: Config, p: Project) -> dict | None:
     """The account's usage now, from a one-word run (no project files mounted)."""
-    cmd = ["docker", "run", "--rm", "--network", p.network, "-e", "CLAUDE_CODE_OAUTH_TOKEN",
+    return try_token(cfg, token(cfg), p.network).reading
+
+
+def try_token(cfg: Config, tok: str, network: str | None = None) -> Result:
+    """A one-word run with this login: does it work (and the account's usage, as it comes back)."""
+    cmd = ["docker", "run", "--rm", "--network", network or login_network(cfg), "-e", "CLAUDE_CODE_OAUTH_TOKEN",
            cfg.container["base_image"], "claude", "-p", "Reply with the word ok.", "--model", cfg.models["probe"],
            "--no-session-persistence", "--strict-mcp-config", "--output-format", "stream-json", "--verbose"]
-    env = {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": token(cfg)}
+    env = {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": tok}
     out = subprocess.run(cmd, capture_output=True, text=True, env=env, stdin=subprocess.DEVNULL, timeout=180)
-    return parse_stream(out.stdout.splitlines()).reading
+    r = parse_stream(out.stdout.splitlines())
+    r.used_token = token_id(tok)
+    if not r.ok and not r.error:
+        r.error = (out.stderr or out.stdout)[-500:] or f"exit code {out.returncode}"
+    return r

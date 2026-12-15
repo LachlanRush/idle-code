@@ -287,6 +287,12 @@ into the container. Anything in the container can read it, so a successful promp
 spend my quota. It can be revoked on its own without touching my own sign-in. None of my plugins, MCP servers,
 connectors, memory or hooks exist in the container.
 
+**Renewing it:** a token lasts a year, but can be revoked sooner. A run refused for its login holds everything
+(sorting, Plan answers, builds; no retries) and the page shows a bar with Renew login, also from two weeks before the
+year runs out. Renew runs `claude setup-token` in a throwaway container: the page gives its sign-in link, I sign in as
+idle-code's account and paste back the code, and idle-code tries the new token, saves it (the old one beside it as
+`claude-token.prev`) and carries on. The token and the code are never shown or logged.
+
 **What Claude can't do, by design:** push, deploy, release, sign the Android app, or reach anything of mine outside
 the project. idle-code does those on the PC, outside the container.
 

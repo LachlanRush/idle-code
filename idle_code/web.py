@@ -42,6 +42,10 @@ class Place(BaseModel):
     below: int | None = None
 
 
+class Code(BaseModel):
+    code: str
+
+
 class NewProject(BaseModel):
     """＋ next to the tabs. confirm=false: check it and say what it would change; true: do it."""
     text: str
@@ -92,8 +96,11 @@ def create_app(engine: Engine) -> FastAPI:
                 msgs = db.messages(t["id"])
                 can_edit = editable(t, msgs)
                 item = {**{k: t[k] for k in ("id", "title", "ask", "mode", "state", "now", "resume", "created_at", "updated_at")},
-                        "running": t["id"] in engine.running,      # Stop works on it
+                        "running": t["id"] in engine.running,      # a run is going on it
+                        "can_stop": engine.can_stop(t),            # Stop works on it (running, or waiting to retry)
                         "limit_until": engine.held_until(t),       # held up by the usage limit until then (0: no)
+                        "login_hold": engine.held_by_login(t),     # held up until the Claude login is renewed
+                        "retry": engine.retry_info(t),             # failed, tried again at {at}: {error}
                         # the next build, held back by the budget: why, and when it carries on
                         "budget_wait": (engine.budget_wait if engine.budget_wait.get("id") == t["id"]
                                         and t["state"] == "queued" else None),
@@ -113,7 +120,26 @@ def create_app(engine: Engine) -> FastAPI:
             cols.append({"slug": slug, "pending": pending, "answered": answered,
                          "review": sum(1 for t in review if t["project"] == slug)})
         return {"projects": cols, "usage": budget.status(cfg), "status": engine.status, "version": VERSION,
-                "reports": cfg.reports if cfg.reports in cfg.projects else None}
+                "reports": cfg.reports if cfg.reports in cfg.projects else None, "login": engine.login_status()}
+
+    # --- idle-code's Claude login: renewed on the page (a sign-in for idle-code's own account) ---
+    @app.get("/api/login")
+    def login_status():
+        return engine.login_status()
+
+    @app.post("/api/login/start")
+    def login_start():
+        """A fresh sign-in: answers with its link once it's there."""
+        return engine.renewal.start()
+
+    @app.post("/api/login/code")
+    def login_code(body: Code):
+        """The code from the sign-in page: answers once the new login is saved (or it failed)."""
+        return engine.renewal.submit(body.code)
+
+    @app.post("/api/login/cancel")
+    def login_cancel():
+        return engine.renewal.cancel()
 
     @app.post("/api/projects/order")
     def set_order(body: Order):
