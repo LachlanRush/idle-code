@@ -225,7 +225,7 @@ function renderThread(p, t) {
   if (!t) {
     $("#thread-head").innerHTML = `<button class="icon-btn back" data-back title="Back">${I.back}</button>
       <div class="titles"><h2>New ticket</h2><div class="sub">${esc(p.slug)}</div></div>`;
-    $("#greeting").innerHTML = `<span class="mark">✳</span>What's next for ${esc(p.slug)}?`;
+    $("#greeting").innerHTML = `${$("#brand .mark").outerHTML}What's next for ${esc(p.slug)}?`;
     msgs.innerHTML = ""; msgs.dataset.sig = "";
     return renderDock(p, null);
   }

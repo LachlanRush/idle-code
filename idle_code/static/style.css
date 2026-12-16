@@ -1,11 +1,11 @@
 /* idle code: three panes like a chat app. Open tickets on the left, the selected chat in the middle, Queued on the right. */
 :root {
-  /* Claude's dark greys: neutral, no tint. Colour only in the blue dots and green ticks. */
+  /* Claude's dark greys: neutral, no tint. Colour only in the blue details (logo, dots, limit and stage icons) and green ticks. */
   --bg: #191919; --side: #1f1f1f; --surface: #303030; --raised: #252525; --hover: rgba(255, 255, 255, .05);
   --sel: rgba(255, 255, 255, .13); --line: #303030; --line-2: #404040;
   --text: #efefef; --text-2: #d4d4d4; --dim: #9c9c9c; --faint: #6d6d6d;
   --accent: #efefef; --accent-2: #ffffff; --accent-soft: rgba(255, 255, 255, .08); --on-accent: #191919;
-  --brand: #ffffff; --unread: #4a9eff; --ok: #7fb685; --bubble: #252525; --thumb: #4a4a4a;
+  --brand: #4a9eff; --unread: #4a9eff; --ok: #7fb685; --bubble: #252525; --thumb: #4a4a4a;
   --radius: 14px; --sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   --serif: "Source Serif 4", "Source Serif Pro", "Iowan Old Style", Charter, "Bitstream Charter", "Noto Serif", Georgia, serif;
   --shadow: 0 1px 2px rgba(0, 0, 0, .25), 0 8px 28px rgba(0, 0, 0, .22);
@@ -17,7 +17,7 @@
     --sel: rgba(0, 0, 0, .08); --line: #e6e6e6; --line-2: #d4d4d4;
     --text: #191919; --text-2: #3b3b3b; --dim: #6d6d6d; --faint: #9c9c9c;
     --accent: #191919; --accent-2: #000000; --accent-soft: rgba(0, 0, 0, .06); --on-accent: #ffffff;
-    --brand: #000000; --unread: #2f7ae5; --bubble: #efefef; --ok: #4f8a56; --thumb: #ffffff;
+    --brand: #2f7ae5; --unread: #2f7ae5; --bubble: #efefef; --ok: #4f8a56; --thumb: #ffffff;
     --shadow: 0 1px 2px rgba(0, 0, 0, .05), 0 6px 24px rgba(0, 0, 0, .06);
     color-scheme: light;
   }
@@ -58,7 +58,9 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .brand:disabled { cursor: default; opacity: 1; }
 .brand-dot:empty { display: none; }
 .brand-dot .dot { display: block; width: 7px; height: 7px; }
-.mark { color: var(--brand); font-size: 19px; line-height: 1; }
+/* The logo: an hourglass in code brackets, <⧗>, the tab icon's shape in the dots' blue. */
+.mark { display: inline-flex; color: var(--brand); line-height: 1; }
+.mark svg { width: 1.3em; height: 1.3em; stroke-width: 5.5; }
 .projects { display: flex; gap: 2px; align-items: center; overflow-x: auto; scrollbar-width: none; min-width: 0; }
 .projects::-webkit-scrollbar { display: none; }
 .proj { display: inline-flex; align-items: center; gap: 6px; padding: 5px 11px; border-radius: 8px; color: var(--dim);
@@ -106,7 +108,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .dot { flex-shrink: 0; width: 8px; height: 8px; border-radius: 50%; }
 .dot.busy { background: var(--unread); box-shadow: 0 0 6px var(--unread); animation: pulse 1.4s ease-in-out infinite; }
 .dot.unread { background: var(--unread); }
-/* Held up by the usage limit: nothing's being done for it until the limit resets. A white ring, still. */
+/* Held up by the usage limit: nothing's being done for it until the limit resets. A blue ring, still. */
 .dot.limit { border: 1.5px solid var(--brand); }
 .dot.open { background: var(--text); }
 /* In a list item the dot sits on the right edge, halfway down, in a gutter of its own: ⚡ and ✕ go top right, beside it. */
@@ -189,7 +191,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .greeting { margin: 0 auto 22px; padding: 0 24px; max-width: 760px; width: 100%; text-align: center; font-family: var(--serif);
   font-weight: 500; font-size: clamp(24px, 3vw, 34px); letter-spacing: -.015em; color: var(--text-2); }
 .greeting[hidden] { display: none; }
-.greeting .mark { font-size: .9em; margin-right: 10px; vertical-align: 1px; }
+.greeting .mark { margin-right: 10px; vertical-align: -.2em; }
 .center.welcome .dock { padding-bottom: 12vh; }
 
 /* ---------- The message box ---------- */
