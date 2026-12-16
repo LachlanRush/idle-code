@@ -9,6 +9,8 @@ const touchScreen = matchMedia("(pointer: coarse)");
 const enterSends = (e) => e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.isComposing && !touchScreen.matches;
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
 const icon = (d, box = 20) => `<svg viewBox="0 0 ${box} ${box}"><path d="${d}"/></svg>`;
+// The thinking spinner: the logo's blue hourglass on its own, turning over.
+const GLASS = `<span class="spark"><svg viewBox="16 10 32 44"><path d="M21 15H43M21 49H43M24 15C24 25 32 27 32 32C32 37 24 39 24 49M40 15C40 25 32 27 32 32C32 37 40 39 40 49"/></svg></span>`;
 const I = {
   send: icon("M10 16V4M5 9l5-5 5 5"),
   plus: icon("M10 4.5v11M4.5 10h11"),
@@ -247,8 +249,8 @@ function renderThread(p, t) {
     const tail = t.limit_until && chatting ? `<div class="thinking limit">${I.pause}${esc(limitText(t))}</div>`
       : t.login_hold && chatting ? `<div class="thinking limit">${I.pause}${LOGIN_TEXT}${renewLink}</div>`
       : t.retry ? `<div class="thinking limit">${I.pause}<span>${esc(retryText(t))}</span></div>`
-      : t.state === "discussing" ? `<div class="thinking"><span class="spark">✳</span>Thinking…</div>`
-      : t.state === "triage" ? `<div class="thinking"><span class="spark">✳</span>Checking…</div>` : "";
+      : t.state === "discussing" ? `<div class="thinking">${GLASS}Thinking…</div>`
+      : t.state === "triage" ? `<div class="thinking">${GLASS}Checking…</div>` : "";
     msgs.innerHTML = `<div class="messages-inner">${stageLine(t)}${t.messages.map((m) => message(m, p.slug, sameThread && m.id > +prevLast)).join("")}${tail}</div>`;
     msgs.dataset.sig = sig;
     scroll = !sameThread || atBottom || toBottom;
@@ -336,7 +338,7 @@ function syncDock(t) {
   const status = $(".dock-status", dock);
   status.innerHTML = t && notices[t.id] ? notices[t.id] : !waiting ? nextStage(t) : t.limit_until ? `${I.pause}${esc(limitText(t))}`
     : t.login_hold ? `${I.pause}${LOGIN_TEXT}${renewLink}`
-    : t.state === "building" ? `<span class="spark">✳</span>Working on it`
+    : t.state === "building" ? `${GLASS}Working on it`
     : t.budget_wait ? `${t.now ? I.bolt : I.moon}${esc(budgetText(t))}${t.now ? "" : `<button class="link" data-now="${t.id}">Run now</button>`}`
     : t.now ? `${I.bolt}Runs next`
     : `${I.moon}Builds tonight<button class="link" data-now="${t.id}">Run now</button>`;
@@ -359,7 +361,7 @@ async function openDoc(path) {
   $("#doc-title").textContent = docName(path);
   $("#doc-path").textContent = path;
   const body = $("#doc-body");
-  body.innerHTML = `<div class="thinking"><span class="spark">✳</span>Loading…</div>`;
+  body.innerHTML = `<div class="thinking">${GLASS}Loading…</div>`;
   body.scrollTop = 0;
   try {
     const d = await api(`/api/threads/${id}/doc?path=${encodeURIComponent(path)}`);
@@ -748,7 +750,7 @@ function closeLogin() {
   L.state = "idle";
 }
 function renderLogin() {
-  const f = $("#login form"), wait = (text) => `<div class="add-status"><span class="spark">✳</span>${text}</div>`;
+  const f = $("#login form"), wait = (text) => `<div class="add-status">${GLASS}${text}</div>`;
   f.innerHTML = L.state === "starting" ? wait("Starting a sign-in…")
     : L.state === "code" ? `<ol class="login-steps">
         <li>Open the sign-in page, signed in to Claude as <b>idle-code's account</b> (a private window if this browser has yours), and press Authorize.
@@ -844,7 +846,7 @@ function renderAdd() {
   f.dataset.kind = kind || "";
   if (i) $(".add-removed", f).innerHTML = "";
   st.className = "add-status" + (i?.error ? " bad" : "");
-  st.innerHTML = !i ? "" : i.looking ? `<span class="spark">✳</span>Looking for it on this PC…`
+  st.innerHTML = !i ? "" : i.looking ? `${GLASS}Looking for it on this PC…`
     : i.error ? esc(i.error)
     : i.kind === "removed" ? `${I.check}<b>${esc(i.name)}</b>, removed earlier, at <b>${esc(i.found)}</b>. It comes back as it was: its settings and chats`
     : i.kind === "new" ? `New project <b>${esc(i.name)}</b>`
