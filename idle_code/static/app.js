@@ -125,7 +125,7 @@ const lastBy = (t, who) => [...t.messages].reverse().find((m) => m.author === wh
 function findThread(p, id) { return p && id != null ? [...p.answered, ...p.pending].find((t) => t.id === id) : null; }
 
 // ---------- the lists ----------
-// Being checked, answered or built: a glowing orange dot (the word is only its tooltip). Held up by the usage limit
+// Being checked, answered or built: a pulsing blue dot (the word is only its tooltip). Held up by the usage limit
 // isn't busy: nothing's being done for it until the limit resets.
 const busyWord = (t) => t.limit_until || t.login_hold || t.retry ? "" : t.state === "building" ? "Running" : t.state === "discussing" ? "Thinking" : t.state === "triage" ? "Checking" : "";
 // When the limit resets: "7:21 pm", or "Sat 2:01 pm" when that's not today.
@@ -142,7 +142,7 @@ const budgetText = (t) => {
   const why = t.budget_wait.why;
   return `${why[0].toUpperCase()}${why.slice(1)}` + (t.budget_wait.at ? ` · carries on at ${whenText(t.budget_wait.at)}` : "");
 };
-// A tab's one dot: blue if anything's unread, else orange if anything's busy, else white if Open has something.
+// A tab's one dot: blue if anything's unread, else pulsing blue if anything's busy, else white if Open has something.
 function tabDot(q) {
   const all = [...q.answered, ...q.pending];
   const kind = all.some((t) => t.unread) ? "unread" : all.some(busyWord) ? "busy" : q.answered.length ? "open" : "";
