@@ -1,5 +1,5 @@
-// idle code: three panes. Open tickets (Claude is waiting on me) on the left, the selected chat in the middle,
-// Queued tickets (being checked, waiting to build, or running) on the right. A new ticket sits in Open while it's checked. The address says what's open: #/project[/id|/new].
+// idle code: two panes. On the left Open tickets (Claude is waiting on me), with Queued ones (being checked, waiting to
+// build, or running) under them; the selected chat on the right. A new ticket sits in Open while it's checked. The address says what's open: #/project[/id|/new].
 // Sending: Enter sends (Build: for tonight; Run now on it after), Shift+Enter = new line.
 // Tab in the message box switches Plan/Build. Ctrl+Enter does nothing.
 // On a phone (touch screen) Enter is a new line: sending is the button.

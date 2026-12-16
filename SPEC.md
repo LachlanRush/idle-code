@@ -326,7 +326,8 @@ The idle-code page is reachable only over Tailscale.
 
 ## 12. Page
 
-Three panes, like a chat app. The address says what's open (`#/project/id`), so the phone's back button works.
+Two panes, like a chat app: the lists on the left (Open, then Queued under it, scrolling together), the chat on
+the right. The address says what's open (`#/project/id`), so the phone's back button works.
 
 - Top bar: the brand, which opens idle-code itself (with its dot, highlighted while open), a tab per other project, in my
   priority order (‹ › moves the current one), ＋
@@ -362,7 +363,7 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
     it to GitHub", "Switch ~/… from main to dev", "Create a private GitHub repo …"), with Back / Go ahead; new folders
     aren't listed, and with nothing to list it goes straight ahead. Nothing at all is made before that. If a step
     fails, what was done on this PC is undone (a GitHub repo already made is left, and said so).
-- **Open** (left): tickets waiting on me. Each shows its **title** (the main idea, at most 5 words, set by sorting) and
+- **Open** (left, top): tickets waiting on me. Each shows its **title** (the main idea, at most 5 words, set by sorting) and
   the first lines of what Claude is asking. No status words in either list, just a dot after the title: glowing orange
   while it's being checked, answered or built, solid blue when Claude (or idle-code) has said something I haven't
   seen. Seen means the chat was on screen; that's kept by idle-code, so reading on the phone clears it everywhere. **+ New** opens an empty chat: "What's next for <project>?", with no Plan / Build
@@ -370,7 +371,7 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
   anything loose becomes a Plan chat, answered straight away; only a clear instruction I could leave overnight (enough to
   build without asking me anything) moves to Queued. When unsure, sorting picks Plan, except for a ticket sent with
   Build now (through the API): that's built unless it's a question or needs a choice that's really mine.
-- **Chat** (middle): the selected ticket. My messages in bubbles, Claude's replies as plain text, shown in full (they're
+- **Chat** (right): the selected ticket. My messages in bubbles, Claude's replies as plain text, shown in full (they're
   written as short as they can be, so nothing is tucked away). Under it the message box ("Reply…" in either mode), with
   **+**, the **Plan / Build** switch and ➤. **+** opens a small menu, like Claude's: **Add files**, and **Report this
   chat** (not on a new ticket). Report asks what didn't go how I wanted (Enter sends, Shift+Enter = new line) and
@@ -388,7 +389,7 @@ Three panes, like a chat app. The address says what's open (`#/project/id`), so 
   isn't checked again. (A new ticket is checked in Open instead, since most become chats.) **Enter** sends (Build: tonight), Ctrl+Enter does nothing,
   **Shift+Enter** = new line, **Tab** switches Plan / Build. On a phone (touch screen) Enter is a new line in every text box (message, edit, report):
   sending is the button.
-- **Queued** (right): tickets waiting to build or running, in the same look as Open, with ⚡ (run now;
+- **Queued** (left, under Open): tickets waiting to build or running, in the same look as Open, with ⚡ (run now;
   gone once it will run now) and ✕ (throw away). Selected, its chat stays usable: a line above the message box says
   when it runs ("Builds tonight · Run now", "Runs next", "Working on it"). Build + send adds to it (for the run that
   follows, if one is running). Plan + send takes it off the queue and back to Open: with words, or if Claude never answered

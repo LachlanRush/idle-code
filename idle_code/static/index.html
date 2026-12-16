@@ -26,7 +26,11 @@
           <span class="side-title">Open</span><span id="open-count" class="count"></span>
           <button id="new-btn" class="btn new" title="New ticket"><svg viewBox="0 0 20 20"><path d="M10 4v12M4 10h12"/></svg>New</button>
         </div>
-        <div id="open-list" class="list"></div>
+        <div class="side-scroll">
+          <div id="open-list" class="list"></div>
+          <div class="side-head queued-head"><span class="side-title">Queued</span><span id="wait-count" class="count"></span></div>
+          <div id="wait-list" class="list"></div>
+        </div>
       </aside>
 
       <main class="center">
@@ -35,11 +39,6 @@
         <h1 id="greeting" class="greeting" hidden></h1>
         <div id="dock" class="dock"></div>
       </main>
-
-      <aside class="side wait-side">
-        <div class="side-head"><span class="side-title">Queued</span><span id="wait-count" class="count"></span></div>
-        <div id="wait-list" class="list"></div>
-      </aside>
     </div>
   </div>
 
