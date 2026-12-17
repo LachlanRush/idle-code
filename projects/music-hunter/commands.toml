@@ -16,6 +16,9 @@ deploy = [
 ]
 check = "sleep 15; python3 {idle}/projects/music-hunter/pi.py code | grep -q {sha}"
 release = "{idle}/projects/music-hunter/release.sh"   # after a review session put approved work on main
+# With each note from the app's feedback box: the Pi's log around it, attached to its ticket ($IDLE_FEEDBACK_AT: the
+# note's time, UTC, checked to be a plain date and time before it's passed).
+feedback_log = "python3 {idle}/projects/music-hunter/pi.py log --around \"$IDLE_FEEDBACK_AT\" --minutes 20"
 
 # Services: their journal (any of idle-code's runs) and restart (its builds). Each runs in the project's container
 # (`idle-code service music-hunter <name>`, from its systemd unit, music-hunter-worker.service here), with its packages

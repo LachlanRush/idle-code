@@ -6,7 +6,8 @@ It's deliberately not music-hunter's own `music-hunter pi …` CLI: that's music
 and it would run on this PC as me. This file only reads the project's files (the code it sends, the built app) and
 its .env (WORKER_TOKEN, HA_TOKEN); the addresses are here, not in the project's config.toml.
 
-  pi.py push | revert | restart | code | log [--lines N] | app | update | snapshot [DIR]
+  pi.py push | revert | restart | code | log [--lines N] | log --around "<UTC time>" [--minutes N] | app | update
+        | snapshot [DIR]
 
 Run in the project's folder (or with IDLE_PROJECT_PATH set). Standard library only.
 """
@@ -173,6 +174,26 @@ def snapshot(out: Path | None) -> None:
     print(out)
 
 
+def log_around(at: str, minutes: int) -> str:
+    """The Pi log's lines from `minutes` before a UTC time (a feedback note's `at`) to 2 minutes after. The log's
+    times are the Pi's local time, which is this PC's."""
+    from datetime import datetime, timedelta, timezone
+
+    t = datetime.strptime(at, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).astimezone().replace(tzinfo=None)
+    lo, hi = t - timedelta(minutes=minutes), t + timedelta(minutes=2)
+    text = ok(*call("GET", "/api/admin/log", params={"lines": 50000}), "log").decode(errors="replace")
+    out, keep = [], False
+    for line in text.splitlines():
+        try:
+            when = datetime.strptime(line[:19], "%Y-%m-%d %H:%M:%S")
+            keep = lo <= when <= hi
+        except ValueError:
+            pass                                   # a continuation line (a traceback): goes with the line before
+        if keep:
+            out.append(line)
+    return "\n".join(out)
+
+
 def main(argv: list[str]) -> None:
     if not argv:
         sys.exit(__doc__)
@@ -187,8 +208,12 @@ def main(argv: list[str]) -> None:
     elif action == "code":
         print(describe(code_status()))
     elif action == "log":
-        lines = int(rest[1]) if rest[:1] == ["--lines"] and len(rest) > 1 else 200
-        print(ok(*call("GET", "/api/admin/log", params={"lines": lines}), "log").decode(errors="replace"))
+        opts = dict(zip(rest[::2], rest[1::2]))
+        if "--around" in opts:
+            print(log_around(opts["--around"], int(opts.get("--minutes", 20))))
+        else:
+            lines = int(opts.get("--lines", 200))
+            print(ok(*call("GET", "/api/admin/log", params={"lines": lines}), "log").decode(errors="replace"))
     elif action == "app":
         app()
     elif action == "update":
