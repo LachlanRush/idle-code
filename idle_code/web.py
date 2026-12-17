@@ -1,4 +1,5 @@
-"""The page (SPEC.md §12) and its API. Reached only on localhost and this PC's Tailscale address."""
+"""The page (SPEC.md §12) and its API. Listens on localhost and this PC's Tailscale address; my phone reaches it at
+https://idle.lachlanrush.com, a Cloudflare Tunnel to the Tailscale address that needs my certificate (SPEC.md §11)."""
 from __future__ import annotations
 
 import json

@@ -21,7 +21,8 @@ Out (unless I ask):
 - Code review, diffs, or a second reviewing Claude.
 - Parallel builds, and predicting what a ticket will cost.
 - Reopening a done ticket, morning summaries, push notifications.
-- A Home Assistant add-on or a mobile app: it's a plain web page, reached over Tailscale.
+- A Home Assistant add-on or a real mobile app: it's a plain web page, reached over Tailscale or at
+  https://idle.lachlanrush.com with my phone's certificate (§11).
 - Local models (Qwen etc.).
 - Project_Automation's machinery: role pipelines, failure counts, time limits, kept failed branches, Docker validation.
 
@@ -31,7 +32,7 @@ Out (unless I ask):
 |---|---|
 | Host | My PC (CachyOS, always on), user `lachlanr` |
 | Claude | `claude` CLI 2.1.336, signed in with Pro (no API key) |
-| Reached at | `http://<PC Tailscale address>:8780` |
+| Reached at | `http://<PC Tailscale address>:8780` on the PC; https://idle.lachlanrush.com on the phone (Cloudflare, my phone's client certificate, opened by its own small app) |
 | Stack | Python 3.12 with uv, FastAPI; a simple front end (same style as music-hunter) |
 | Storage | One SQLite file: tickets, threads, review points, metrics. Needed because the web page and the build runner use the same data at once and it must survive restarts. Built fresh; nothing taken from Project_Automation |
 | Extra usage | Disabled: Claude reports `overageStatus: rejected` and `org_level_disabled`, so a run can't spend money |
@@ -334,7 +335,8 @@ given (the `docker run` arguments), what the helper does, the firewall and the d
 **Prompt injection** (instructions hidden in content Claude reads), in any project:
 - Where it can come from: web pages, dependencies' code and docs, issue trackers, data a project takes in (scraped
   pages, API results, anything users of an app type in), and logs that hold any of that.
-- Feedback from other people: today every ticket comes from me (the page is Tailscale-only). If a project's app ever
+- Feedback from other people: today every ticket comes from me (the page and music-hunter's feedback box are reached
+  only over Tailscale or with my phone's certificate). If a project's app ever
   has other users, its feedback box would let strangers write tickets. Those need handling before that happens
   **(open)**.
 - Claude is trained to ignore injected instructions. In the sandbox test it ignored one planted in a log and pointed
@@ -347,11 +349,19 @@ given (the `docker run` arguments), what the helper does, the firewall and the d
   - anything Claude can read in that project (its code, its data, its "for Claude" secrets, the Claude token) could be
     sent out;
   - a container is a slightly weaker wall than a VM: escaping needs a kernel or Docker bug.
+- Left over, for the page: at https://idle.lachlanrush.com, Cloudflare decrypts the traffic on its way through, so it
+  sees the page, including the code pasted during Renew login.
 
 **Host setup:** `sudo setup/host-setup.sh` (NVIDIA Container Toolkit, Docker reloaded not restarted, the firewall
 service). Done on 2026-12-11.
 
-The idle-code page is reachable only over Tailscale.
+**Reaching the page:** over Tailscale (`http://<PC Tailscale address>:8780`, as on the PC), or at
+https://idle.lachlanrush.com: a Cloudflare Tunnel (the cloudflared add-on on the Pi → the PC's Tailscale address,
+port 8780) that lets a request through only with my phone's client certificate (mTLS). No cookie or password gets
+past Cloudflare without it. On the phone it's opened by its own app ("idle code", au.lachlan.idlecode, made from
+`~/Projects/secure-webapp`), which sends the certificate itself. Set up on 2026-12-17, outside idle-code; the page
+still listens only on localhost and the Tailscale address. My other `*.lachlanrush.com` apps sit behind a 30-day
+sign-in cookie (`~/Projects/lachlanrush-gate`), except certificate-only ones like music.lachlanrush.com.
 
 ## 12. Page
 

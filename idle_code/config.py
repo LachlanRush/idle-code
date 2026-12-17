@@ -59,7 +59,8 @@ class Config:
 
     def preview_url(self, p: Project) -> str:
         """Where the project's dev app is, for the link in Review's title: its preview setting; else idle-code's own
-        page on this PC's Tailscale address (for idle-code itself), or the origin of its feedback box (the Pi's app)."""
+        page on this PC's Tailscale address (for idle-code itself; I use Review on the PC, so not its public address),
+        or the origin of its feedback box (the Pi's app)."""
         if p.preview:
             return p.preview.rstrip("/")
         if p.slug == self.reports:

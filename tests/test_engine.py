@@ -1221,6 +1221,7 @@ def test_a_long_build_reply_is_shortened_once(setup):
     assert [m["text"] for m in db.unseen_messages(tid)] == ["and make it bold too"]
 
     script.append({"kind": "build", "data": {"reply": "Bold.", "finished": True}})   # 250 words or fewer: kept
+    e.run_now(tid)                          # sent without Run now: it would wait for the night (this runs any time)
     e.build_step()
     assert not script and db.messages(tid)[-1]["text"] == "Bold."
 
