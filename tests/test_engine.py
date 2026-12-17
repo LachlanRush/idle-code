@@ -1395,3 +1395,52 @@ def test_tool_chat_on_the_page(setup):
     e.build_step()
     assert c.get(f"/api/threads/{tid}/doc", params={"path": "docs/research/rust.md"}).json()["text"] == "# Rust\n"
     assert c.get(f"/api/threads/{tid}/doc", params={"path": "app.txt"}).status_code == 404
+
+
+def test_build_that_stops_to_have_me_deploy_is_sent_back_once(setup):
+    e, repo, origin, script = setup
+    tid = e.new_ticket("demo", "make it blue")
+    script.append({"kind": "triage", "data": {"title": "Blue"}})
+    e.chat_step(); e.run_now(tid)
+    script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
+                   "data": {"reply": "Built. You need to commit on dev and run pi push.", "finished": False}})
+    script.append({"kind": "build", "check": lambda prompt: assert_in("idle-code's job", prompt),
+                   "data": {"reply": "Now blue", "finished": True, "review_point": None}})
+    e.build_step()
+    assert db.thread(tid)["state"] == "done" and not script
+    assert sh(origin, "git", "log", "-1", "--format=%s", "dev") == f"#{tid} Blue"
+
+
+def test_work_put_aside_that_clashes_comes_back_with_markers(setup):
+    """#79 in music-hunter: its stashed work clashed with a build committed meanwhile, the pop left an unmerged index,
+    and the next stash crashed the build loop."""
+    e, repo, origin, script = setup
+    a = e.new_ticket("demo", "make it blue")
+    script.append({"kind": "triage", "data": {"title": "Blue"}})
+    e.chat_step(); e.run_now(a)
+    script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
+                   "data": {"reply": "Blue or navy?", "finished": False}})
+    e.build_step()
+    assert db.thread(a)["stashed"] == 1
+
+    b = e.new_ticket("demo", "make it green")
+    script.append({"kind": "triage", "data": {"title": "Green"}})
+    e.chat_step(); e.run_now(b)
+    script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = green\n"),
+                   "data": {"reply": "Green", "finished": True, "review_point": None}})
+    e.build_step()
+
+    e.add_message(a, "blue", now=True)
+    script.append({"kind": "triage", "data": {"kind": "build"}})
+    e.chat_step()
+
+    def resolve(r):
+        assert "<<<<<<<" in (r / "app.txt").read_text()
+        (r / "app.txt").write_text("colour = blue\n")
+    script.append({"kind": "build", "check": lambda prompt: assert_in("clashed with changes committed since in: app.txt",
+                                                                    prompt),
+                   "edit": resolve, "data": {"reply": "Still blue?", "finished": False}})
+    e.build_step()
+    t = db.thread(a)
+    assert t["state"] == "waiting" and t["stashed"] == 1      # put aside again, despite the earlier clash
+    assert sh(repo, "git", "stash", "list").count("idle-thread") == 1

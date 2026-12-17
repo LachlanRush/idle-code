@@ -1,6 +1,7 @@
 """git and deploys, done by idle-code on this PC, never by Claude (SPEC.md §7, §8, §11)."""
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
@@ -8,6 +9,8 @@ import tempfile
 from pathlib import Path
 
 from .config import REPO, Project
+
+log = logging.getLogger("idle-code")
 
 TRAILER = "\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
 
@@ -63,19 +66,45 @@ def changed_paths(p: Project, sha: str) -> list[str]:
     return git(p, "diff-tree", "--no-commit-id", "--name-only", "-r", sha).stdout.split()
 
 
-def stash(p: Project, thread_id: int) -> bool:
+def put_aside(p: Project, name: str) -> bool:
+    """Stash everything uncommitted (untracked files too). The index is cleared first: a build never stages anything,
+    and a conflict left in it (unmerged paths) would make git refuse. False if there was nothing, or git refused."""
     if not has_changes(p):
         return False
-    git(p, "stash", "push", "-q", "-u", "-m", f"idle-thread-{thread_id}")
-    return True
+    git(p, "reset", "-q", check=False)
+    r = git(p, "stash", "push", "-q", "-u", "-m", name, check=False)
+    if r.returncode != 0:
+        log.warning("%s: couldn't stash %s, left in the folder: %s", p.slug, name, r.stderr.strip()[:300])
+    return r.returncode == 0
 
 
-def unstash(p: Project, thread_id: int) -> bool:
+def stash(p: Project, thread_id: int) -> bool:
+    return put_aside(p, f"idle-thread-{thread_id}")
+
+
+def unstash(p: Project, thread_id: int) -> str:
+    """Brings a thread's stashed work back. Returns a note for the build if that didn't go cleanly ("" if it did, or
+    there was nothing). On a clash with what was committed since, the clashing files keep git's conflict markers for
+    the build to resolve (it can't write to .git, so the index is cleared and the stash dropped here)."""
     for line in git(p, "stash", "list", "--format=%gd %s").stdout.splitlines():
         ref, _, subject = line.partition(" ")
-        if subject.endswith(f"idle-thread-{thread_id}"):
-            return git(p, "stash", "pop", "-q", ref, check=False).returncode == 0
-    return False
+        if not subject.endswith(f"idle-thread-{thread_id}"):
+            continue
+        r = git(p, "stash", "pop", "-q", ref, check=False)
+        if r.returncode == 0:
+            return ""
+        clashed = git(p, "diff", "--name-only", "--diff-filter=U", check=False).stdout.split()
+        if not clashed:              # nothing was applied: the stash stays, and the build starts from what's there
+            log.warning("%s: couldn't bring back %s: %s", p.slug, ref, (r.stdout + r.stderr).strip()[:300])
+            return ("Your earlier work on this ticket couldn't be brought back into /work (git: "
+                    f"{(r.stdout + r.stderr).strip()[:300]}). Redo what's missing.\n\n")
+        git(p, "reset", "-q", check=False)
+        git(p, "stash", "drop", "-q", ref, check=False)
+        log.warning("%s: bringing back %s clashed in %s", p.slug, ref, ", ".join(clashed))
+        return ("Your earlier work on this ticket is back in /work, but it clashed with changes committed since in: "
+                + ", ".join(clashed) + ". Those files have git's conflict markers (<<<<<<< ======= >>>>>>>): resolve "
+                "them (a built file: rebuild it).\n\n")
+    return ""
 
 
 def sh(p: Project, command: str, timeout: int = 1800) -> tuple[bool, str]:

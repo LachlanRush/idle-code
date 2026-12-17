@@ -5,6 +5,7 @@ import datetime as dt
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -47,6 +48,13 @@ REPLY_WORDS_MAX = 250        # a build's reply over this is sent back once to be
 SHORTEN = ("Your reply is {n} words: too long for me to read on my phone. Rewrite it in about 150 words: what's "
            "different for me, anything I need to do, one line per side fix, nothing else. Change no files. End with "
            "the same JSON block, with the new reply and the other keys as before.\n\n")
+# A build that stops "unfinished" over committing or deploying (often because the project's own notes tell it to) is
+# sent back once: idle-code does those when it finishes.
+DEPLOY_ASK = re.compile(r"\b(commit|deploy|pi push|pi app|push|restart (the )?(pc )?worker|\.git)\b", re.I)
+FINISH_ANYWAY = ("You stopped as unfinished, but committing, pushing, deploying and restarting are idle-code's job: it "
+                 "does them as soon as you finish, whatever the project's own notes say, and .git is read-only on "
+                 "purpose. If that was your only reason to stop, finish now (finished: true) and don't mention it. If "
+                 "there's a real decision you need from me, ask only that. End with the same JSON block.\n\n")
 STOPPED_NOTE = ("I stopped your last build part-way. The work it had done is back in /work: carry on from it, taking "
                 "my new messages into account.\n\n")
 # Projects I've asked to remove: taken out of config.toml once, the next time the service starts (a project added again
@@ -644,10 +652,11 @@ class Engine:
         self.status["build"] = f"building #{t['id']} ({p.slug})"
         gitops.ensure_dev(p)
         if gitops.has_changes(p) and not t["resume"]:
-            gitops.git(p, "stash", "push", "-q", "-u", "-m", f"idle-orphan-{int(time.time())}")
-            log.warning("%s had uncommitted changes before #%s; stashed them", p.slug, t["id"])
+            if gitops.put_aside(p, f"idle-orphan-{int(time.time())}"):
+                log.warning("%s had uncommitted changes before #%s; stashed them", p.slug, t["id"])
+        clash = ""
         if t["stashed"]:
-            gitops.unstash(p, t["id"])
+            clash = gitops.unstash(p, t["id"])
             db.update_thread(t["id"], stashed=0)
         db.update_thread(t["id"], state="building")
         start = gitops.head(p)               # what idle-code's commit of this build goes on top of
@@ -665,8 +674,9 @@ class Engine:
                           + "New in this thread since your last reply:\n\n" + fmt_messages(db.unseen_messages(t["id"])))
             else:
                 prompt = f"Thread #{t['id']}: {t['title']}\n\n" + fmt_messages(db.messages(t["id"])) + related_context(t)
-        prompt += tool_context(t, building=True)
+        prompt = clash + prompt + tool_context(t, building=True)
         tool = tools.get(t["tool"])
+        sent_back = False
         stage = tool.stage(t["stage"]) if tool else None
         r = self._build_run(t, p, prompt)
 
@@ -703,6 +713,11 @@ class Engine:
             if len(reply.split()) > REPLY_WORDS_MAX:
                 reply = self._shorten(t, p, reply)
                 gitops.undo_commits(p, start)
+            if d.get("finished") is False and not sent_back and DEPLOY_ASK.search(reply):
+                sent_back = True                              # stopped to have me commit or deploy: that's idle-code's
+                self.status["build"] = f"building #{t['id']} ({p.slug}), sent back to finish"
+                r = self._build_run(t, p, FINISH_ANYWAY, mark_seen=False)
+                continue
             if d.get("finished") is False:                    # it needs my decision: park the work so far
                 stashed = gitops.stash(p, t["id"])
                 db.add_message(t["id"], "claude", reply, details=details)
