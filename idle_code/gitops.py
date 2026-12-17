@@ -124,7 +124,7 @@ def sh(p: Project, command: str, timeout: int = 1800, env: dict | None = None, t
                            timeout=timeout)
     except subprocess.TimeoutExpired:
         return False, f"timed out after {timeout} s"
-    return r.returncode == 0, (r.stdout + r.stderr)[-3000:]
+    return r.returncode == 0, (r.stdout + r.stderr)[-tail:]
 
 
 def deploy(p: Project, sha: str) -> tuple[bool, str]:

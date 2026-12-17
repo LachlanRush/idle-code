@@ -213,7 +213,7 @@ def test_feedback_tickets_carry_the_log_around_the_note(setup, monkeypatch, tmp_
     e, repo, origin, script = setup
     p = e.cfg.projects["demo"]
     p.feedback = {"url": "http://box"}
-    p.feedback_log = 'echo "the log at $IDLE_FEEDBACK_AT"'
+    p.feedback_log = 'echo "the log at $IDLE_FEEDBACK_AT"; head -c 10000 /dev/zero | tr "\\0" x; echo'
     notes = []
     monkeypatch.setattr(engine, "fetch_feedback", lambda p: notes)
     e.feedback_step()
@@ -223,7 +223,7 @@ def test_feedback_tickets_carry_the_log_around_the_note(setup, monkeypatch, tmp_
     e.feedback_step()
     first, second = (db.messages(t["id"])[0] for t in db.threads("project = ?", ("demo",)))
     stored = engine.attachments_dir("demo") / first["attachments"][0]
-    assert stored.read_text() == "the log at 2026-12-17 11:33:06\n"
+    assert stored.read_text() == "the log at 2026-12-17 11:33:06\n" + "x" * 10000 + "\n"   # all of it
     assert second["attachments"] == [] and not (tmp_path / "pwned").exists()   # not a plain time: no command at all
 
 
