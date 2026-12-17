@@ -115,8 +115,9 @@ def run_step(p: Project, step: dict) -> tuple[bool, str]:
     return sh(p, step["run"])
 
 
-def sh(p: Project, command: str, timeout: int = 1800) -> tuple[bool, str]:
-    env = {**os.environ, "IDLE_PROJECT_PATH": str(p.path), "IDLE_REPO": str(REPO)}
+def sh(p: Project, command: str, timeout: int = 1800, env: dict | None = None, tail: int = 3000) -> tuple[bool, str]:
+    """A command on this PC in the project's folder. Returns (ok, the end of its output: tail characters)."""
+    env = {**os.environ, "IDLE_PROJECT_PATH": str(p.path), "IDLE_REPO": str(REPO), **(env or {})}
     command = command.replace("{idle}", str(REPO))
     try:
         r = subprocess.run(["bash", "-c", command], cwd=p.path, capture_output=True, text=True, env=env,

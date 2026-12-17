@@ -51,6 +51,7 @@ hide_dirs = ["secrets", ".venv"]
 notes = """
 - When you change android/, raise versionCode and versionName in android/app/build.gradle.kts, so the phone app updates.
 - The app's data on the Pi is the real data. To try the app here, run it with MUSIC_HUNTER_ROOT pointing at a scratch folder.
+- The Pi's log: `curl -s -H "Authorization: Bearer $PI_READ_TOKEN" "http://100.90.89.29:8765/api/admin/log?lines=400"` (up to ~20000 lines); /api/admin/code says which code it runs. That token only reads. The log's times are the Pi's local time (CET/CEST, as on the PC); a feedback note's `at` is UTC.
 """
 # Its commands (deploy steps, the check after, release, the helper's lists) are in the walls, where Claude can run
 # but not change them: projects/music-hunter/commands.toml. A project without that file may have them here instead

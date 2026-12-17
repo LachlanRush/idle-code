@@ -24,6 +24,7 @@ PROMPTS = REPO / "prompts"
 RESTART_FLAG = DATA_DIR / "restart"
 GOOD_FILE = DATA_DIR / "app-good"
 ROLLED_BACK = DATA_DIR / "rolled-back"
+FEEDBACK_AT = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")   # a feedback note's time, before it goes to a command
 WALLS_DIR = DATA_DIR / "walls-proposed"     # proposed changes to the walls, per thread, until Apply or Discard
 
 
@@ -1004,9 +1005,19 @@ class Engine:
                         extra = {}
                 if isinstance(extra, dict):
                     ctx.update(extra)
-                self.new_ticket(p.slug, n["text"], {k: v for k, v in ctx.items() if v not in (None, "")})
+                self.new_ticket(p.slug, n["text"], {k: v for k, v in ctx.items() if v not in (None, "")},
+                                self.feedback_log(p, n.get("at")))
                 db.kv_set(key, str(n["id"]))
         return False
+
+    def feedback_log(self, p: Project, at) -> list[tuple[str, bytes]]:
+        """The project's log around a feedback note (commands.toml's feedback_log), to go with its ticket."""
+        if not p.feedback_log or not isinstance(at, str) or not FEEDBACK_AT.fullmatch(at):
+            return []                                 # the time is passed to a command: a plain date and time only
+        ok, out = gitops.sh(p, p.feedback_log, timeout=120, env={"IDLE_FEEDBACK_AT": at}, tail=500_000)
+        if not ok:
+            log.info("feedback log for %s at %s failed: %s", p.slug, at, out[-300:])
+        return [("log.txt" if ok else "log-failed.txt", out.encode())] if out.strip() else []
 
     # --- my actions -------------------------------------------------------------------------------------------------
 

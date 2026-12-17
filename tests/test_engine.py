@@ -209,6 +209,24 @@ def test_feedback_notes_become_tickets(setup, monkeypatch):
     assert m["context"]["position_s"] == 2297 and m["context"]["track_id"] == 701
 
 
+def test_feedback_tickets_carry_the_log_around_the_note(setup, monkeypatch, tmp_path):
+    e, repo, origin, script = setup
+    p = e.cfg.projects["demo"]
+    p.feedback = {"url": "http://box"}
+    p.feedback_log = 'echo "the log at $IDLE_FEEDBACK_AT"'
+    notes = []
+    monkeypatch.setattr(engine, "fetch_feedback", lambda p: notes)
+    e.feedback_step()
+    notes.append({"id": 1, "at": "2026-12-17 11:33:06", "page": "/", "context": {}, "text": "wrong song"})
+    notes.append({"id": 2, "at": "2026-12-17 11:40:00; touch " + str(tmp_path / "pwned"), "page": "/", "context": {},
+                  "text": "odd time"})
+    e.feedback_step()
+    first, second = (db.messages(t["id"])[0] for t in db.threads("project = ?", ("demo",)))
+    stored = engine.attachments_dir("demo") / first["attachments"][0]
+    assert stored.read_text() == "the log at 2026-12-17 11:33:06\n"
+    assert second["attachments"] == [] and not (tmp_path / "pwned").exists()   # not a plain time: no command at all
+
+
 def test_enter_waits_for_tonight_and_ctrl_enter_runs_now(setup, monkeypatch):
     e, repo, origin, script = setup
     monkeypatch.setattr(budget, "in_night", lambda *a: False)

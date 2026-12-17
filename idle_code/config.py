@@ -28,6 +28,7 @@ class Project:
     check: str = ""
     release: str = ""
     feedback: dict = field(default_factory=dict)   # the app's feedback box: {url, token = key in the project's .env}
+    feedback_log: str = ""                         # commands.toml: run with each note; its output goes with the ticket
     push: bool = True                              # push dev (and main in a review session) to origin
     preview: str = ""                              # the dev app's address, reachable from my phone (Review's link)
     step_container: dict = field(default_factory=dict)   # commands.toml's [container]: for container = true steps
@@ -73,12 +74,12 @@ class Config:
 
 def commands(slug: str) -> dict:
     """The project's commands in idle-code's walls (projects/<slug>/commands.toml, SPEC.md §11): its deploy steps,
-    check and release there replace any in config.toml. The helper's lists there are read by walls.commands()."""
+    check, release and feedback_log there replace any in config.toml. The helper's lists there are read by walls.commands()."""
     f = REPO / "projects" / slug / "commands.toml"
     if not f.exists():
         return {}
     raw = tomllib.loads(f.read_text())
-    out = {k: raw[k] for k in ("deploy", "check", "release") if k in raw}
+    out = {k: raw[k] for k in ("deploy", "check", "release", "feedback_log") if k in raw}
     if "container" in raw:
         out["step_container"] = raw["container"]
     return out
