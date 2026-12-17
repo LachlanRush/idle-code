@@ -4,21 +4,26 @@
 # file (or of pi.py), and nothing changes until I press Apply.
 #
 # Commands run in ~/Projects/music-hunter on this PC, with its secrets, so they don't run music-hunter's own code: the
-# Pi's ones are pi.py here (a wall too). A step with container = true runs in the project's own container instead
-# ([container] below says what it's given), because it runs the project's code: building the Android app runs its
-# Gradle scripts. {idle} is idle-code's folder; {sha} (check only) the new commit's short id.
+# Pi's ones are pi.py here (a wall too). Whatever has to run the project's code runs in its own container: a step with
+# container = true ([container] below says what it's given; building the Android app runs its Gradle scripts), and
+# its services (the PC worker). {idle} is idle-code's folder; {sha} (check only) the new commit's short id.
 
 deploy = [
-  { run = "uv sync -q", when = ["pyproject.toml", "uv.lock"] },
   { run = "cd android && ./gradlew -q assembleRelease", when = ["android/"], container = true },
   { run = "python3 {idle}/projects/music-hunter/pi.py app", when = ["android/"] },
   { run = "python3 {idle}/projects/music-hunter/pi.py push" },
-  { run = "systemctl --user restart music-hunter-worker", when = ["src/", "pyproject.toml", "uv.lock"] },
+  { run = "systemctl --user restart music-hunter-worker", when = ["src/", "pyproject.toml", "uv.lock"] },   # new code, packages
 ]
 check = "sleep 15; python3 {idle}/projects/music-hunter/pi.py code | grep -q {sha}"
 release = "{idle}/projects/music-hunter/release.sh"   # after a review session put approved work on main
 
-services = ["music-hunter-worker"]          # the PC worker: its journal (any run), restart (builds)
+# Services: their journal (any of idle-code's runs) and restart (its builds). Each runs in the project's container
+# (`idle-code service music-hunter <name>`, from its systemd unit, music-hunter-worker.service here), with its packages
+# in a volume of its own: `uv sync` there, at each start, is how new packages arrive.
+[services.music-hunter-worker]              # the PC worker: downloads and analyses tracks for the Pi's app
+run = "uv sync -q && exec /home/claude/venv/bin/music-hunter worker"
+show = [".env", "secrets"]                  # its Pi token, the PIA proxy login and the YouTube cookies
+gpu = true
 
 [reads]                                     # any of idle-code's runs, Plan included
 pi-code = "python3 {idle}/projects/music-hunter/pi.py code"                   # which code the Pi runs

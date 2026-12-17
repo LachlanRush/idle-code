@@ -1,0 +1,16 @@
+# music-hunter's PC worker, in music-hunter's container (projects/music-hunter/commands.toml, [services]).
+# Installed as ~/.config/systemd/user/music-hunter-worker.service; a wall like the rest of this folder.
+[Unit]
+Description=music-hunter PC worker: downloads and analyses tracks queued by the app on the Pi (in its container)
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/share/idle-code/app/.venv/bin/idle-code service music-hunter music-hunter-worker
+ExecStop=/usr/bin/docker stop -t 30 idle-mh-svc-music-hunter-worker
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=default.target

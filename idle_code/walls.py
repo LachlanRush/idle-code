@@ -95,8 +95,38 @@ def commands(slug: str) -> dict:
     this PC ({idle}: idle-code's folder). Deploy steps, check and release: config.commands(), into the Project."""
     f = REPO / "projects" / slug / "commands.toml"
     raw = tomllib.loads(f.read_text()) if f.exists() else {}
-    return {"services": list(raw.get("services", [])), "reads": dict(raw.get("reads", {})),
-            "actions": dict(raw.get("actions", {}))}
+    services = raw.get("services", {})
+    return {"services": list(services), "reads": dict(raw.get("reads", {})), "actions": dict(raw.get("actions", {})),
+            "run": dict(services) if isinstance(services, dict) else {}}
+
+
+def service_args(cfg: Config, p: Project, name: str) -> list[str]:
+    """`docker run` for a project's service in its container ([services.<name>] in commands.toml): run (its command,
+    in /work), show (hidden files or folders it needs), gpu. It runs the project's code, which its builds change, so
+    it gets what a build gets (its network, /work writable, git read-only), plus what it shows, and nothing of this PC.
+    Its packages go in its own volume, so `uv sync` in its run installs them in there, not on this PC."""
+    from . import claude                # claude imports this module
+    svc = commands(p.slug)["run"][name]
+    c = cfg.container
+    image, _ = claude.project_image(cfg, p)
+    shown = set(svc.get("show", []))
+    args = ["docker", "run", "--rm", "--init", "--name", service_container(p, name), "--network", p.network,
+            "--memory", c["memory"], "--cpus", str(c["cpus"]), "--pids-limit", str(c["pids"]),
+            "-e", "UV_PROJECT_ENVIRONMENT=/home/claude/venv", "-e", "PYTHONUNBUFFERED=1",
+            "-v", f"{p.path}:/work",
+            "-v", f"idle-{p.short}-svc-venv:/home/claude/venv", "-v", f"idle-{p.short}-svc-cache:/home/claude/.cache"]
+    if svc.get("gpu") and c.get("gpu"):
+        args += ["--gpus", "all"]
+    args += hidden(Project(**{**p.__dict__, "hide_files": [f for f in p.hide_files if f not in shown],
+                              "hide_dirs": [d for d in p.hide_dirs if d not in shown]}), "/work")
+    if (p.path / ".git").is_dir():
+        args += ["-v", f"{p.path}/.git:/work/.git:ro"]
+    inner = "sudo chown claude: /home/claude/venv /home/claude/.cache 2>/dev/null; cd /work && " + svc["run"]
+    return args + [image, "bash", "-c", inner]
+
+
+def service_container(p: Project, name: str) -> str:
+    return f"idle-{p.short}-svc-{name}"
 
 
 def container_step(p: Project, command: str, timeout: int = 1800) -> tuple[bool, str]:

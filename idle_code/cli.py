@@ -5,8 +5,10 @@ import argparse
 import asyncio
 import json
 import logging
+import os
+import subprocess
 
-from . import budget, claude, config, db
+from . import budget, claude, config, db, walls
 
 
 def serve(cfg: config.Config) -> None:
@@ -14,8 +16,6 @@ def serve(cfg: config.Config) -> None:
 
     from .engine import Engine
     from .web import create_app
-
-    from . import walls
     from .helper import create_helper_app
 
     engine = Engine(cfg)
@@ -44,9 +44,16 @@ def main() -> None:
     t = sub.add_parser("ticket", help="Lodge a ticket from the command line")
     t.add_argument("project")
     t.add_argument("text")
+    s = sub.add_parser("service", help="Run a project's service in its container (its systemd unit runs this)")
+    s.add_argument("project")
+    s.add_argument("name")
     args = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     cfg = config.load()
+    if args.cmd == "service":                  # projects/<slug>/commands.toml's [services.<name>]: becomes docker run
+        p = cfg.projects[args.project]
+        subprocess.run(["docker", "rm", "-f", walls.service_container(p, args.name)], capture_output=True)
+        os.execvp("docker", walls.service_args(cfg, p, args.name))
     db.init(list(cfg.projects))
     if args.cmd == "serve":
         serve(cfg)

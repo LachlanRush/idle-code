@@ -229,7 +229,7 @@ tokens, Claude's cost estimate, duration, outcome.
 |---|---|
 | Repository path | `~/Projects/music-hunter` |
 | Development branch | `dev` |
-| deploy dev | in `projects/music-hunter/commands.toml` (a wall, §11): `pi.py push` (idle-code's own copy of the Pi commands, beside it); when `android/` changed, the signed Android build in music-hunter's container, then `pi.py app` (the phone app updates itself from the Pi); `systemctl --user restart music-hunter-worker` when the PC worker's code changed (it runs from the repository, so it only picks up changes on restart) |
+| deploy dev | in `projects/music-hunter/commands.toml` (a wall, §11): `pi.py push` (idle-code's own copy of the Pi commands, beside it); when `android/` changed, the signed Android build in music-hunter's container, then `pi.py app` (the phone app updates itself from the Pi); `systemctl --user restart music-hunter-worker` when the PC worker's code or packages changed (it runs in music-hunter's container from the repository, and installs its packages when it starts) |
 | release | bump `version` in `homeassistant/music_hunter/config.yaml` (patch), tag `vX.Y.Z` on `main`, push `main` and the tag, install it on the Pi (`pi.py update`), then **deploy dev** again: installing an add-on version switches the Pi back to the released code |
 | Pushed to GitHub | `main`, and `dev` as a backup. Every commit has gone to the public `main` until now anyway |
 | Feedback box | idle-code reads the app's feedback list every 2 minutes (`/api/admin/feedback` on the Pi, with the worker token from the project's `.env`, read on this PC only); each new note becomes a ticket with its page and context. Notes from before idle-code (up to #152) are not imported. The app itself is unchanged |
@@ -339,6 +339,12 @@ project.
   Android app runs its Gradle scripts) has `container = true`: it runs in the project's image, on its network, with
   `/work` writable, git read-only, its secrets hidden except what `[container]` shows (the signing setup), and no
   Claude.
+- A project's services run in its container too (`[services.<name>]`: `idle-code service <slug> <name>`, run by
+  their systemd unit, kept beside commands.toml). music-hunter's PC worker gets what a build gets plus the GPU and
+  the secrets it shows (its Pi token, the PIA login, the YouTube cookies), with its packages in a volume of its own:
+  `uv sync` runs there at each start, so deploying no longer installs anything on the PC; restarting it picks up new
+  code and packages. It reaches the Pi's app through the project's existing firewall exception. Its sleep inhibitor
+  never worked from a user service (polkit refuses it), so nothing changes there.
 - Every run of a project with commands sees them read-only at `/idle-commands`. A build that needs one changed or
   added writes the new version under `.commands-proposed/` in the project; it's moved aside after the run (the
   project's own change is committed and deployed as usual) and shown in the same bar, limited to
@@ -346,9 +352,10 @@ project.
   If the project's deploy failed while a proposal is waiting, the thread waits for Apply instead of retrying.
 - Proposals with links in them are dropped, so one can't carry in a file from this PC.
 - Left over: idle-code's other code still runs on the PC as me, so a deliberately hidden change there could reach
-  past the walls; the check catches the plain ways. Deploying still runs project code on the PC in two places:
-  `uv sync` (installing its dependencies) and music-hunter's PC worker, which is the app itself running here; moving
-  the worker into a container would close both **(open)**.
+  past the walls; the check catches the plain ways. A project's own code no longer runs on the PC: what runs there is
+  idle-code's commands; the project's builds, deploy builds and services run in its container. What a service shows
+  (music-hunter's worker: its Pi token, PIA login, YouTube cookies) is open to the project's code, as its "for
+  Claude" secrets are.
 
 **Prompt injection** (instructions hidden in content Claude reads), in any project:
 - Where it can come from: web pages, dependencies' code and docs, issue trackers, data a project takes in (scraped

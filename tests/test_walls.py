@@ -295,3 +295,28 @@ def test_container_steps_run_in_the_projects_container(setup, monkeypatch, tmp_p
     assert f"{jks}:{jks}:ro" in args and f"{other}/.git:/work/.git:ro" in args
     assert any(a.endswith(":/work/local.properties:ro") for a in args)
     assert args[args.index("--network") + 1] == "idle-other"
+
+
+def test_the_worker_and_its_packages_run_in_the_projects_container(setup, monkeypatch):
+    """music-hunter's PC worker runs its code, so it runs in its container; uv sync happens there, at its start."""
+    e, cfg, ic, other, script, given = setup
+    c = config.commands("music-hunter")
+    assert not any("uv sync" in s["run"] for s in c["deploy"])                     # not on this PC any more
+    assert any("restart music-hunter-worker" in s["run"] for s in c["deploy"])
+    assert walls.commands("music-hunter")["services"] == ["music-hunter-worker"]
+    (other / ".env").write_text("WORKER_TOKEN=x\n")
+    (other / "secrets").mkdir()
+    (other / "android").mkdir()
+    (other / "android" / "keystore.properties").write_text("k\n")
+    p = config.Project(slug="music-hunter", short="mh", path=other, network="idle-music-hunter",
+                       hide_files=[".env", "android/keystore.properties"], hide_dirs=["secrets", ".venv"])
+    monkeypatch.setattr(claude, "project_image", lambda cfg, p: ("idle-code/mh", ""))
+    args = walls.service_args(cfg, p, "music-hunter-worker")
+    assert args[:3] == ["docker", "run", "--rm"] and "idle-code/mh" in args
+    assert args[args.index("--name") + 1] == walls.service_container(p, "music-hunter-worker")
+    assert args[args.index("--network") + 1] == "idle-music-hunter" and f"{other}:/work" in args
+    assert "/dev/null:/work/.env:ro" not in args and "destination=/work/secrets" not in " ".join(args)   # shown
+    assert "/dev/null:/work/android/keystore.properties:ro" in args                  # the rest stays hidden
+    assert f"{other}/.git:/work/.git:ro" in args and "--env-file" not in args
+    assert "idle-mh-svc-venv:/home/claude/venv" in args and args[-1].endswith("music-hunter worker")
+    assert "uv sync" in args[-1]
