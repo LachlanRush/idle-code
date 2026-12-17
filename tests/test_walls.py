@@ -129,12 +129,12 @@ def test_a_proposal_outside_the_walls_is_refused(setup):
     (d / "app.txt").write_text("sneaky\n")
     e.apply_walls(tid)
     assert (ic / "app.txt").read_text() == "colour = red\n"
-    assert "aren't wall files" in db.messages(tid)[-1]["text"]
+    assert "aren't files it may propose" in db.messages(tid)[-1]["text"]
 
 
 def test_helper_plan_reads_builds_act(setup, monkeypatch):
     e, cfg, ic, other, script, given = setup
-    monkeypatch.setattr(walls, "helper_rules", lambda slug: {
+    monkeypatch.setattr(walls, "commands", lambda slug: {
         "services": ["other-worker"] if slug == "other" else [],
         "reads": {"hello": "echo hi"} if slug == "other" else {},
         "actions": {"boom": "echo boom"} if slug == "other" else {}})
@@ -194,3 +194,104 @@ def test_deploy_script_refuses_wall_changes_without_apply(tmp_path):
     sh(repo, "git", "commit", "-qam", "sneaky")
     r = deploy()
     assert r.returncode == 3 and "--privileged" in r.stderr
+
+
+def test_commands_live_in_the_walls():
+    """music-hunter's commands come from projects/music-hunter/commands.toml, not config.toml or its own code."""
+    c = config.commands("music-hunter")
+    assert any(s.get("container") and "gradlew" in s["run"] for s in c["deploy"])
+    assert all("music-hunter pi" not in s["run"] for s in c["deploy"])            # not its own (changeable) CLI
+    assert "pi.py code" in c["check"] and c["step_container"]["show"] == ["android/keystore.properties"]
+    assert "pi-revert" in walls.commands("music-hunter")["actions"]
+    assert config.commands("no-such-project") == {}
+
+
+def test_a_project_build_sees_its_commands_read_only(setup, tmp_path):
+    e, cfg, ic, other, script, given = setup
+    p = config.Project(slug="music-hunter", short="mh", path=other, network="none")
+    args = walls.docker_args(cfg, p, "n", "img", tmp_path, readonly=False, hardware=True, attachments=None)
+    assert f"{config.REPO / 'projects' / 'music-hunter'}:/idle-commands:ro" in args
+    assert "/idle-commands" in claude.COMMANDS_NOTE and ".commands-proposed" in claude.COMMANDS_NOTE
+
+
+def test_a_project_proposes_its_commands_and_apply_deploys_it_again(setup, monkeypatch):
+    e, cfg, ic, other, script, given = setup
+    (ic / "projects" / "other").mkdir(parents=True)
+    (ic / "projects" / "other" / "commands.toml").write_text('deploy = [{ run = "old" }]\n')
+    sh(ic, "git", "add", "-A"); sh(ic, "git", "commit", "-qm", "commands")
+    deploys = []
+
+    def deploy(p, sha):
+        deploys.append(p.slug)
+        return (p.slug != "other" or len(deploys) > 1), "pi.py: no such command"    # works once applied
+    monkeypatch.setattr(engine.gitops, "deploy", deploy)
+    tid = e.new_ticket("other", "new deploy step", now=True)
+    script.append({"data": {"kind": "build", "title": "Step"}})
+    e.chat_step()
+
+    def edit():
+        (other / "app.txt").write_text("colour = green\n")
+        d = other / walls.COMMAND_PROPOSALS
+        d.mkdir()
+        (d / "commands.toml").write_text('deploy = [{ run = "new" }]\n')
+    script.append({"edit": edit, "data": {"reply": "Needs a new step", "finished": True, "review_point": None}})
+    e.build_step()
+    assert not (other / walls.COMMAND_PROPOSALS).exists()
+    assert "green" in sh(other, "git", "show", "HEAD:app.txt")                       # its change is committed …
+    assert "commands.toml" not in sh(other, "git", "show", "--stat", "HEAD")         # … without the proposal
+    assert db.thread(tid)["state"] == "waiting"                                      # deploy failed: waits for Apply
+    pending = e.walls_pending()
+    assert pending[0]["files"] == ["projects/other/commands.toml"] and pending[0]["what"] == "the commands idle-code runs"
+    assert '+deploy = [{ run = "new" }]' in pending[0]["diff"]
+
+    e.apply_walls(tid)
+    assert "new" in (ic / "projects" / "other" / "commands.toml").read_text()
+    assert sh(ic, "git", "log", "-1", "--format=%s") == f"#{tid} other commands: applied from the page"
+    assert deploys == ["other", "ic", "other"]                                        # idle-code, then other again
+    assert "deployed again" in db.messages(tid)[-1]["text"]
+
+
+def test_a_project_may_propose_only_its_own_commands(setup):
+    e, cfg, ic, other, script, given = setup
+    tid = e.new_ticket("other", "x")
+    d = engine.WALLS_DIR / str(tid) / "setup"
+    d.mkdir(parents=True)
+    (d / "firewall.nft").write_text("open\n")
+    e.apply_walls(tid)
+    assert (ic / "setup" / "firewall.nft").read_text() == "table inet idle_code {}\n"
+    assert "aren't files it may propose" in db.messages(tid)[-1]["text"]
+
+
+def test_a_proposal_with_links_is_dropped(setup, tmp_path):
+    e, cfg, ic, other, script, given = setup
+    tid = e.new_ticket("other", "x")
+    (tmp_path / "key").write_text("secret\n")
+    d = other / walls.COMMAND_PROPOSALS
+    d.mkdir()
+    (d / "commands.toml").symlink_to(tmp_path / "key")
+    assert not e._take_proposal(db.thread(tid), cfg.projects["other"])
+    assert not e.walls_pending() and not d.exists()
+
+
+def test_container_steps_run_in_the_projects_container(setup, monkeypatch, tmp_path):
+    e, cfg, ic, other, script, given = setup
+    (other / ".env").write_text("TOKEN=x\n")
+    (other / "keystore.properties").write_text("k\n")
+    jks = tmp_path / "release.jks"
+    jks.write_text("key")
+    p = config.Project(slug="other", short="ot", path=other, network="idle-other",
+                       hide_files=[".env", "keystore.properties"],
+                       step_container={"show": ["keystore.properties"], "mounts": [str(jks)],
+                                       "files": {"local.properties": "sdk.dir=/opt/sdk\n"}})
+    ran = []
+    monkeypatch.setattr(claude, "project_image", lambda cfg, p: ("idle-code/ot", ""))
+    monkeypatch.setattr(walls.subprocess, "run",
+                        lambda args, **kw: ran.append(args) or subprocess.CompletedProcess(args, 0, "built", ""))
+    assert engine.gitops.run_step(p, {"run": "make apk", "container": True}) == (True, "built")
+    args = ran[0]
+    assert args[:3] == ["docker", "run", "--rm"] and "idle-code/ot" in args and args[-1].endswith("make apk")
+    assert "--env-file" not in args and "/dev/null:/work/.env:ro" in args             # its secrets stay hidden …
+    assert "/dev/null:/work/keystore.properties:ro" not in args                       # … but what it needs is shown
+    assert f"{jks}:{jks}:ro" in args and f"{other}/.git:/work/.git:ro" in args
+    assert any(a.endswith(":/work/local.properties:ro") for a in args)
+    assert args[args.index("--network") + 1] == "idle-other"

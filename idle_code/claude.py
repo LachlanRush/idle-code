@@ -175,9 +175,22 @@ You're idle-code's own chat, so you can look into and fix my other projects and 
   project's listed commands (e.g. which version the Pi runs), put a stuck thread back in the queue, lodge a ticket in
   a project. `curl -s -H "Authorization: Bearer $IDLE_HELPER_TOKEN" $IDLE_HELPER/` says what it offers and how.
   Deploy a project after committing a change to it there, or it isn't live.
+- Every command idle-code runs for a project (its deploy steps, the check after, its release, the helper's reads
+  and actions) is in projects/<slug>/commands.toml, with the tools they run beside it (e.g. projects/music-hunter/
+  pi.py). You run them; you don't change or add them yourself. Changing a project's own code (e.g. music-hunter's
+  `pi` CLI) doesn't change them either.
 - The walls (idle_code/walls.py, idle_code/helper.py, scripts/, setup/, projects/) are read-only. If one needs
-  changing, write the whole new version of each file under /work/.walls-proposed/ (same paths) and tell me why: I
-  apply or discard it on the page.
+  changing, or a command needs changing or adding, write the whole new version of each file under
+  /work/.walls-proposed/ (same paths) and tell me why: I apply or discard it on the page.
+"""
+COMMANDS_NOTE = """
+
+## The commands idle-code runs for this project
+Its deploy steps, the check after deploying, its release and the tools they run are in /idle-commands (commands.toml
+and anything beside it), read-only: idle-code runs them, you can't change them, and changing this project's own code
+doesn't change them. If one needs changing or a new one is needed, write the whole new version of each file under
+/work/.commands-proposed/ (same names as in /idle-commands) in a build, and say why in your reply: I apply or discard
+it on the page, and once applied idle-code deploys again with it.
 """
 PLAN_LIMIT = (" This is Plan: the folders are read-only, and the helper only answers reads (logs, listed read "
               "commands, what it offers).")
@@ -204,6 +217,8 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
             pass
         if admin is not None:
             system += ADMIN_NOTE.format(plan=PLAN_LIMIT if readonly else "")
+    elif (cfgmod.REPO / "projects" / p.slug).is_dir():   # walls.docker_args mounts it at /idle-commands
+        system += COMMANDS_NOTE
     (run_dir / "prompt.md").write_text(prompt)
     (run_dir / "system.md").write_text(system)
     name = f"idle-{p.short}-{kind}-{uuid.uuid4().hex[:6]}"

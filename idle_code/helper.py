@@ -3,7 +3,7 @@
 It listens only on idle-code's container network (walls.HELPER_PORT on its gateway; setup/firewall.nft lets idl-ic,
 and no other project's network, reach it). Each idle-code Plan or build run gets its own token for as long as it runs:
 Plan may only read, builds may also act. What a project offers beyond its deploy is listed in
-projects/<slug>/helper.toml. Like walls.py, this file is a wall: read-only in containers, changed only with Apply.
+projects/<slug>/commands.toml, with its deploy. Like walls.py, this file is a wall: read-only in containers, changed only with Apply.
 """
 from __future__ import annotations
 
@@ -16,6 +16,7 @@ from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel
 
 from . import db, gitops, walls
+from .config import REPO
 
 log = logging.getLogger("idle-code")
 OUT_MAX = 20000                       # characters of a command's output given back (its end)
@@ -111,7 +112,7 @@ def create_helper_app(helper: Helper) -> FastAPI:
         """unit → project, for the journal and restarts. idle-code's own service: journal only."""
         out = {}
         for slug in cfg.projects:
-            for u in walls.helper_rules(slug)["services"]:
+            for u in walls.commands(slug)["services"]:
                 out[u] = slug
         return out
 
@@ -120,7 +121,7 @@ def create_helper_app(helper: Helper) -> FastAPI:
         who = helper.caller(authorization)
         projects = {}
         for slug in cfg.projects:
-            r = walls.helper_rules(slug)
+            r = walls.commands(slug)
             projects[slug] = {"services": r["services"], "reads": list(r["reads"]),
                               "actions": list(r["actions"]) if who["kind"] == "build" else []}
         calls = {
@@ -151,7 +152,7 @@ def create_helper_app(helper: Helper) -> FastAPI:
     def run(body: Named, authorization: str | None = Header(None)):
         who = helper.caller(authorization)
         p = project(body.project)
-        r = walls.helper_rules(p.slug)
+        r = walls.commands(p.slug)
         if body.name in r["reads"]:
             cmd = r["reads"][body.name]
         elif body.name in r["actions"]:
@@ -160,7 +161,7 @@ def create_helper_app(helper: Helper) -> FastAPI:
         else:
             raise HTTPException(404, f"{p.slug} lists no {body.name!r}")
         log.info("helper: #%s ran %s %s", who["thread"], p.slug, body.name)
-        return sh(cmd, cwd=p.path)
+        return sh(cmd.replace("{idle}", str(REPO)), cwd=p.path)
 
     @app.post("/deploy")
     def deploy(body: OfProject, authorization: str | None = Header(None)):

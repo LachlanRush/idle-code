@@ -726,8 +726,8 @@ function renderLoginBar() {
 function renderWallsBar() {
   const bar = $("#walls-bar"), w = board.walls || [];
   bar.hidden = !w.length;
-  const html = w.map((p) => `<div class="walls-item">${I.pause}<span>#${p.thread} ${esc(p.title || "")} wants to change what
-    containers can do: ${p.files.map(esc).join(", ")}.</span>
+  const html = w.map((p) => `<div class="walls-item">${I.pause}<span>#${p.thread} ${esc(p.title || "")} (${esc(p.project)}) wants to change
+    ${esc(p.what)}: ${p.files.map(esc).join(", ")}.</span>
     <details><summary>Change</summary><pre>${esc(p.diff)}</pre></details>
     <button class="btn" data-walls-discard="${p.thread}">Discard</button>
     <button class="btn primary" data-walls-apply="${p.thread}">Apply</button></div>`).join("");

@@ -52,22 +52,14 @@ notes = """
 - When you change android/, raise versionCode and versionName in android/app/build.gradle.kts, so the phone app updates.
 - The app's data on the Pi is the real data. To try the app here, run it with MUSIC_HUNTER_ROOT pointing at a scratch folder.
 """
-# Run on this PC after each build's commit, in the project folder. "when" = only if a path with that prefix changed.
-deploy = [
-  { run = "uv sync -q", when = ["pyproject.toml", "uv.lock"] },
-  { run = "cd android && JAVA_HOME=~/Android/jdk ANDROID_HOME=~/Android/Sdk ./gradlew -q assembleRelease && cd .. && uv run music-hunter pi app", when = ["android/"] },
-  { run = "uv run music-hunter pi push" },
-  { run = "systemctl --user restart music-hunter-worker", when = ["src/", "pyproject.toml", "uv.lock"] },
-]
-# Must succeed after deploying; {sha} is the new commit's short id.
-check = "sleep 15; uv run music-hunter pi code | grep -q {sha}"
+# Its commands (deploy steps, the check after, release, the helper's lists) are in the walls, where Claude can run
+# but not change them: projects/music-hunter/commands.toml. A project without that file may have them here instead
+# (deploy = [{ run = "...", when = ["path/"] }], check = "... {sha}", release = "..."): this file is never in a container.
 # The app's feedback box: its notes become tickets. Polled from this PC; the token is read from the project's .env here.
 feedback = { url = "http://100.90.89.29:8765/api/admin/feedback", token = "WORKER_TOKEN" }
 # The dev app, reachable from my phone: the link after Review's title opens it. Left out: the feedback box's
 # address (as here), or for idle-code itself its own page on the Tailscale address.
 preview = "http://100.90.89.29:8765"
-# After a review session moved approved work to main (main checked out in a temporary worktree, which is the cwd).
-release = "{idle}/projects/music-hunter/release.sh"
 
 # idle-code itself (setup: setup/self-host.sh). Builds land on dev here; the running service has its own copy of the
 # code, which deploy.sh moves to each new commit, and the service restarts onto it as soon as nothing is running.

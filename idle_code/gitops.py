@@ -107,6 +107,14 @@ def unstash(p: Project, thread_id: int) -> str:
     return ""
 
 
+def run_step(p: Project, step: dict) -> tuple[bool, str]:
+    """A deploy step: on this PC, or (container = true) in the project's container (walls.container_step)."""
+    if step.get("container"):
+        from .walls import container_step
+        return container_step(p, step["run"])
+    return sh(p, step["run"])
+
+
 def sh(p: Project, command: str, timeout: int = 1800) -> tuple[bool, str]:
     env = {**os.environ, "IDLE_PROJECT_PATH": str(p.path), "IDLE_REPO": str(REPO)}
     command = command.replace("{idle}", str(REPO))
@@ -125,7 +133,7 @@ def deploy(p: Project, sha: str) -> tuple[bool, str]:
         when = step.get("when")
         if when and not any(c.startswith(w) for c in changed for w in when):
             continue
-        ok, out = sh(p, step["run"])
+        ok, out = run_step(p, step)
         if not ok:
             return False, f"Deploy step failed: {step['run']}\n{out}"
     if p.check:
@@ -136,7 +144,7 @@ def deploy(p: Project, sha: str) -> tuple[bool, str]:
 
 
 def release(p: Project, cwd: Path) -> str:
-    env = {**os.environ, "IDLE_PROJECT_PATH": str(p.path)}
+    env = {**os.environ, "IDLE_PROJECT_PATH": str(p.path), "IDLE_REPO": str(REPO)}
     r = subprocess.run(["bash", "-c", p.release.replace("{idle}", str(REPO))], cwd=cwd,
                        capture_output=True, text=True, env=env, timeout=1800)
     return (r.stdout + r.stderr)[-3000:]

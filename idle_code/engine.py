@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 
 from . import budget, claude, db, gitops, helper, login, projects_admin, tools, walls
+from . import config as configmod
 from .config import DATA_DIR, REPO, Config, Project
 
 log = logging.getLogger("idle-code")
@@ -684,7 +685,7 @@ class Engine:
                 prompt = f"Thread #{t['id']}: {t['title']}\n\n" + fmt_messages(db.messages(t["id"])) + related_context(t)
         prompt = clash + prompt + tool_context(t, building=True)
         tool = tools.get(t["tool"])
-        sent_back = False
+        sent_back = proposed = False
         stage = tool.stage(t["stage"]) if tool else None
         r = self._build_run(t, p, prompt)
 
@@ -713,7 +714,7 @@ class Engine:
                                f"Build stopped before finishing ({r.error[:300]}); it carries on next time.")
                 return
             d = r.data or {}
-            self._take_proposal(t, p)                         # a proposed change to the walls: for Apply or Discard
+            proposed = self._take_proposal(t, p) or proposed  # a proposed change to the walls: for Apply or Discard
             if (d.get("ask") or "").strip():
                 db.update_thread(t["id"], ask=d["ask"].strip()[:200])
             t = db.thread(t["id"])
@@ -757,6 +758,12 @@ class Engine:
                     db.update_thread(t["id"], stage=t["stage"] + 1)
                 self._finish(t, reply, point, details=details, plan=plan, docs=docs)
                 return
+            if proposed:                                      # it may need its proposed commands: wait for Apply
+                db.add_message(t["id"], "idle", f"Committed as {sha}, but deploying it failed, perhaps because it "
+                                                f"needs the proposed commands. Apply deploys it again with them; "
+                                                f"Discard leaves it.\n{out[-1500:]}")
+                db.update_thread(t["id"], state="waiting", now=0)
+                return
             if walls.REFUSED in out:                          # it changes the walls: nothing a build can fix
                 db.add_message(t["id"], "idle", "This is committed but not live: it changes what containers can do, "
                                                 "which needs my Apply.\n\n" + out[-1500:])
@@ -770,7 +777,8 @@ class Engine:
                 return
             self.status["build"] = f"building #{t['id']} ({p.slug}), fixing the deploy"
             r = self._build_run(t, p, "Your change is committed, but deploying it failed. Fix the cause in /work "
-                                      "(idle-code commits and deploys again when you finish).\n\n" + out)
+                                      "(idle-code commits and deploys again when you finish). If the cause is one of idle-code's commands "
+                                      "for this project rather than your change, propose the fix to it as its notes say.\n\n" + out)
 
     def _shorten(self, t: dict, p: Project, reply: str) -> str:
         """A build's reply over the limit: the same session rewrites it once. The original stays if that fails."""
@@ -847,21 +855,31 @@ class Engine:
                 if q.push:
                     gitops.push(q, q.dev_branch)
 
-    def _take_proposal(self, t: dict, p: Project) -> None:
-        """A build's proposed change to the walls (.walls-proposed/): kept aside for Apply or Discard on the page."""
-        src = p.path / walls.PROPOSALS
-        if p.slug != self.cfg.reports or not src.is_dir():
-            return
+    def _take_proposal(self, t: dict, p: Project) -> bool:
+        """A build's proposed change to the walls (idle-code's .walls-proposed/) or to its own project's commands
+        (another project's .commands-proposed/, which become projects/<slug>/…): kept aside for Apply or Discard on
+        the page. True if there is one."""
+        own = p.slug == self.cfg.reports
+        src = p.path / (walls.PROPOSALS if own else walls.COMMAND_PROPOSALS)
+        if not src.is_dir():
+            return False
         files = sorted(str(f.relative_to(src)) for f in src.rglob("*") if f.is_file())
         dest = WALLS_DIR / str(t["id"])
         shutil.rmtree(dest, ignore_errors=True)
-        if files:
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            shutil.move(str(src), str(dest))
-            db.add_message(t["id"], "idle", "This proposes a change to the walls (" + ", ".join(files) + "). It isn't "
-                                            "applied: Apply or Discard it in the bar at the top of the page.")
-        else:
+        if any(f.is_symlink() for f in src.rglob("*")):     # a link could carry in a file from this PC
             shutil.rmtree(src, ignore_errors=True)
+            db.add_message(t["id"], "idle", "Its proposed change had links in it, so it's dropped: propose files.")
+            return False
+        if not files:
+            shutil.rmtree(src, ignore_errors=True)
+            return False
+        target = dest if own else dest / "projects" / p.slug
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(target))
+        what = "the walls" if own else f"{p.slug}'s commands"
+        db.add_message(t["id"], "idle", f"This proposes a change to {what} (" + ", ".join(files) + "). It isn't "
+                                        "applied: Apply or Discard it in the bar at the top of the page.")
+        return True
 
     def walls_pending(self) -> list[dict]:
         """Proposed changes to the walls, for the page: thread, files and the change."""
@@ -878,7 +896,10 @@ class Engine:
             for f in files:
                 old = (p.path / f).read_text().splitlines(True) if (p.path / f).is_file() else []
                 diff += difflib.unified_diff(old, (d / f).read_text().splitlines(True), f"a/{f}", f"b/{f}")
-            out.append({"thread": t["id"], "title": t["title"], "files": files, "diff": "".join(diff)[-20000:]})
+            what = ("what containers can do" if t["project"] == self.cfg.reports and not all(
+                f.startswith("projects/") for f in files) else "the commands idle-code runs")
+            out.append({"thread": t["id"], "title": t["title"], "project": t["project"], "what": what,
+                        "files": files, "diff": "".join(diff)[-20000:]})
         return out
 
     def apply_walls(self, thread_id: int) -> None:
@@ -889,16 +910,19 @@ class Engine:
             if not src.is_dir():
                 return
             files = sorted(str(f.relative_to(src)) for f in src.rglob("*") if f.is_file())
-            bad = [f for f in files if not any(f == w or f.startswith(w + "/") for w in walls.WALL_PATHS)]
+            t = db.thread(thread_id)
+            slug = t["project"] if t else self.cfg.reports
+            allowed = walls.WALL_PATHS if slug == self.cfg.reports else (f"projects/{slug}",)   # its own commands only
+            bad = [f for f in files if not any(f == w or f.startswith(w + "/") for w in allowed)]
             if bad:
-                db.add_message(thread_id, "idle", "Not applied: these aren't wall files: " + ", ".join(bad))
+                db.add_message(thread_id, "idle", "Not applied: these aren't files it may propose: " + ", ".join(bad))
                 shutil.rmtree(src, ignore_errors=True)
                 return
             for f in files:
                 (p.path / f).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src / f, p.path / f)
             gitops.git(p, "add", "--", *files)
-            gitops.git(p, "commit", "-q", "-m", f"#{thread_id} Walls: applied from the page" + gitops.TRAILER,
+            gitops.git(p, "commit", "-q", "-m", f"#{thread_id} {'Walls' if slug == self.cfg.reports else slug + ' commands'}: applied from the page" + gitops.TRAILER,
                        "--", *files)
             sha = gitops.head(p)
             db.add_commit(thread_id, p.slug, sha)
@@ -913,6 +937,13 @@ class Engine:
             notes.append(f"Applied as {sha}; it goes live when idle-code is idle." if ok
                          else f"Applied as {sha}, but deploying it failed:\n{out[-1500:]}")
             shutil.rmtree(src, ignore_errors=True)
+            if ok and slug != self.cfg.reports and slug in self.cfg.projects and db.commits(
+                    "thread_id = ? AND project = ?", (thread_id, slug)):
+                q = configmod.load().projects.get(slug) or self.cfg.projects[slug]   # with the commands just applied
+                head = gitops.head(q)
+                dok, dout = gitops.deploy(q, head)
+                notes.append(f"{slug} is deployed again with them ({head})." if dok
+                             else f"Deploying {slug} with them failed:\n{dout[-1500:]}")
             db.add_message(thread_id, "idle", " ".join(notes))
 
     def discard_walls(self, thread_id: int) -> None:
@@ -1280,7 +1311,7 @@ class Engine:
                 head = gitops.git(p, "rev-parse", "--short", "HEAD").stdout.strip()
                 steps = [s for s in p.deploy if not s.get("when")]
                 for s in steps:
-                    ok, out = gitops.sh(p, s["run"])
+                    ok, out = gitops.run_step(p, s)
                     redeploy += out
                 if p.check:
                     ok, out = gitops.sh(p, p.check.replace("{sha}", head))

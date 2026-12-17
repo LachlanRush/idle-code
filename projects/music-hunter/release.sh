@@ -13,4 +13,4 @@ git tag "v$new"
 git push -q origin HEAD:main "v$new"
 echo "released $new"
 # Install it on the Pi (needs HA_TOKEN in the project's .env, read on this PC only).
-(cd "$IDLE_PROJECT_PATH" && uv run music-hunter pi update) || echo "pi update failed: install it from Home Assistant"
+(cd "$IDLE_PROJECT_PATH" && python3 "$IDLE_REPO/projects/music-hunter/pi.py" update) || echo "pi update failed: install it from Home Assistant"

@@ -3,6 +3,11 @@
 This file, idle_code/helper.py, scripts/, setup/ and projects/ are the walls. They're read-only in every container, and
 scripts/deploy.sh won't put a commit live that changes them unless I pressed Apply on the page for exactly that
 change. A run that needs one changed writes the new version under .walls-proposed/ (same paths) and says so.
+
+Every command idle-code runs for a project is in the walls too: projects/<slug>/commands.toml (its deploy steps, check,
+release and the helper's lists), with the tools they run beside it, so Claude can run them but not change them. Any
+project's build may propose a change to its own commands: /idle-commands is that folder, read-only, and the new
+versions go under .commands-proposed/ in /work.
 """
 from __future__ import annotations
 
@@ -10,12 +15,14 @@ import hashlib
 import shutil
 import subprocess
 import tomllib
+import uuid
 from pathlib import Path
 
 from .config import DATA_DIR, REPO, Config, Project
 
 WALL_PATHS = ("idle_code/walls.py", "idle_code/helper.py", "scripts", "setup", "projects")
 PROPOSALS = ".walls-proposed"           # in idle-code's folder: a run's proposed new versions of wall files
+COMMAND_PROPOSALS = ".commands-proposed"   # in any other project's folder: proposed new versions of its commands
 HELPER_PORT = 8781                      # the helper, on idle-code's container network's gateway (setup/firewall.nft)
 REFUSED = "walls: refused"              # scripts/deploy.sh's word for a commit it won't put live
 
@@ -50,6 +57,8 @@ def docker_args(cfg: Config, p: Project, name: str, image: str, run_dir: Path, *
     for vol, dest in (("claude", "/home/claude/.claude"), ("cache", "/home/claude/.cache"), ("venv", "/home/claude/venv")):
         args += ["-v", f"idle-{p.short}-{vol}:{dest}"]
     args += ["-v", f"{run_dir}:/idle:ro"]
+    if (REPO / "projects" / p.slug).is_dir() and p.slug != cfg.reports:
+        args += ["-v", f"{REPO / 'projects' / p.slug}:/idle-commands:ro"]   # its commands: to read and propose from
     if attachments and attachments.is_dir():
         args += ["-v", f"{attachments}:/idle-attachments:ro"]
     if admin is not None and p.slug == cfg.reports:
@@ -78,15 +87,55 @@ def hidden(p: Project, dest: str) -> list[str]:
     return args
 
 
-# --- the helper's lists, per project (projects/<slug>/helper.toml) --------------------------------------------------
+# --- a project's commands (projects/<slug>/commands.toml) -----------------------------------------------------------
 
-def helper_rules(slug: str) -> dict:
-    """services: units it may restart (builds) and read the journal of; reads: commands any run may have run;
-    actions: commands only builds may have run. Commands run in the project's folder on this PC."""
-    f = REPO / "projects" / slug / "helper.toml"
+def commands(slug: str) -> dict:
+    """The helper's lists. services: units it may restart (builds) and read the journal of; reads: commands any of
+    idle-code's runs may have run; actions: commands only its builds may have run. They run in the project's folder on
+    this PC ({idle}: idle-code's folder). Deploy steps, check and release: config.commands(), into the Project."""
+    f = REPO / "projects" / slug / "commands.toml"
     raw = tomllib.loads(f.read_text()) if f.exists() else {}
     return {"services": list(raw.get("services", [])), "reads": dict(raw.get("reads", {})),
             "actions": dict(raw.get("actions", {}))}
+
+
+def container_step(p: Project, command: str, timeout: int = 1800) -> tuple[bool, str]:
+    """A deploy step that runs the project's own code (container = true): in its image, on its network, with /work
+    writable (git read-only) and its secrets hidden as in a build, except what [container] shows; no .env, no
+    Claude. [container]: show (hidden files it needs), mounts (host files or folders, read-only at the same path),
+    files ({path in the project: content}, laid over it read-only)."""
+    from . import claude, config        # claude imports this module
+    cfg = config.load()
+    c, sc = cfg.container, p.step_container
+    image, _ = claude.project_image(cfg, p)
+    name = f"idle-{p.short}-deploy-{uuid.uuid4().hex[:6]}"
+    args = ["docker", "run", "--rm", "--name", name, "--network", p.network,
+            "--memory", c["memory"], "--cpus", str(c["cpus"]), "--pids-limit", str(c["pids"]),
+            "-v", f"{p.path}:/work", "-v", f"idle-{p.short}-deploy:/home/claude/.cache",
+            "-e", "GRADLE_USER_HOME=/home/claude/.cache/gradle"]
+    shown = set(sc.get("show", []))
+    args += hidden(Project(**{**p.__dict__, "hide_files": [f for f in p.hide_files if f not in shown],
+                              "hide_dirs": [d for d in p.hide_dirs if d not in shown]}), "/work")
+    if (p.path / ".git").is_dir():
+        args += ["-v", f"{p.path}/.git:/work/.git:ro"]
+    for m in sc.get("mounts", []):
+        host = Path(m).expanduser()
+        if host.exists():
+            args += ["-v", f"{host}:{host}:ro"]
+    if sc.get("files"):
+        d = DATA_DIR / "deploy-files" / p.slug
+        for rel, content in sc["files"].items():
+            f = d / rel
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(content)
+            args += ["-v", f"{f}:/work/{rel}:ro"]
+    inner = "sudo chown claude: /home/claude/.cache 2>/dev/null; cd /work && " + command
+    try:
+        r = subprocess.run(args + [image, "bash", "-c", inner], capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        subprocess.run(["docker", "kill", name], capture_output=True)
+        return False, f"timed out after {timeout} s"
+    return r.returncode == 0, (r.stdout + r.stderr)[-3000:]
 
 
 def helper_host(cfg: Config) -> str | None:

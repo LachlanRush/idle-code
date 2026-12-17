@@ -30,6 +30,7 @@ class Project:
     feedback: dict = field(default_factory=dict)   # the app's feedback box: {url, token = key in the project's .env}
     push: bool = True                              # push dev (and main in a review session) to origin
     preview: str = ""                              # the dev app's address, reachable from my phone (Review's link)
+    step_container: dict = field(default_factory=dict)   # commands.toml's [container]: for container = true steps
 
     @property
     def env_file(self) -> Path:
@@ -70,6 +71,19 @@ class Config:
         return f"{url.scheme}://{url.netloc}" if url.scheme and url.netloc else ""
 
 
+def commands(slug: str) -> dict:
+    """The project's commands in idle-code's walls (projects/<slug>/commands.toml, SPEC.md §11): its deploy steps,
+    check and release there replace any in config.toml. The helper's lists there are read by walls.commands()."""
+    f = REPO / "projects" / slug / "commands.toml"
+    if not f.exists():
+        return {}
+    raw = tomllib.loads(f.read_text())
+    out = {k: raw[k] for k in ("deploy", "check", "release") if k in raw}
+    if "container" in raw:
+        out["step_container"] = raw["container"]
+    return out
+
+
 def load(path: Path | None = None) -> Config:
     path = path or HOME_DIR / "config.toml"
     if not path.exists():
@@ -79,6 +93,7 @@ def load(path: Path | None = None) -> Config:
     for p in raw.get("projects", []):
         p = dict(p)
         p["path"] = Path(p["path"]).expanduser()
+        p |= commands(p["slug"])
         projects[p["slug"]] = Project(**p)
     s, b = raw["schedule"], raw["budget"]
     return Config(

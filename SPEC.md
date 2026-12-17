@@ -229,8 +229,8 @@ tokens, Claude's cost estimate, duration, outcome.
 |---|---|
 | Repository path | `~/Projects/music-hunter` |
 | Development branch | `dev` |
-| deploy dev | `uv run music-hunter pi push`; `uv run music-hunter pi app` when `android/` changed (the phone app updates itself from the Pi); `systemctl --user restart music-hunter-worker` when the PC worker's code changed (it runs from the repository, so it only picks up changes on restart) |
-| release | bump `version` in `homeassistant/music_hunter/config.yaml` (patch), tag `vX.Y.Z` on `main`, push `main` and the tag, install it on the Pi (`uv run music-hunter pi update`), then **deploy dev** again: installing an add-on version switches the Pi back to the released code |
+| deploy dev | in `projects/music-hunter/commands.toml` (a wall, §11): `pi.py push` (idle-code's own copy of the Pi commands, beside it); when `android/` changed, the signed Android build in music-hunter's container, then `pi.py app` (the phone app updates itself from the Pi); `systemctl --user restart music-hunter-worker` when the PC worker's code changed (it runs from the repository, so it only picks up changes on restart) |
+| release | bump `version` in `homeassistant/music_hunter/config.yaml` (patch), tag `vX.Y.Z` on `main`, push `main` and the tag, install it on the Pi (`pi.py update`), then **deploy dev** again: installing an add-on version switches the Pi back to the released code |
 | Pushed to GitHub | `main`, and `dev` as a backup. Every commit has gone to the public `main` until now anyway |
 | Feedback box | idle-code reads the app's feedback list every 2 minutes (`/api/admin/feedback` on the Pi, with the worker token from the project's `.env`, read on this PC only); each new note becomes a ticket with its page and context. Notes from before idle-code (up to #152) are not imported. The app itself is unchanged |
 | Network allowlist | the Pi's address (logs), package registries, GitHub |
@@ -317,10 +317,11 @@ projects' runs) also gets, still inside its container:
   commands (music-hunter: which code the Pi runs, the Pi's log, the app version). Builds may also deploy a project
   (push dev, its deploy steps and check), restart a listed service, run a listed action (music-hunter: `pi revert`,
   `pi restart`, `pi app`, snapshot), put a stuck thread back in the queue, and lodge a ticket. idle-code runs these
-  on the PC with its own secrets: the container never sees them. The lists are in `projects/<slug>/helper.toml`.
+  on the PC with its own secrets: the container never sees them. The lists are in `projects/<slug>/commands.toml`.
 
 **The walls** (`idle_code/walls.py`, `idle_code/helper.py`, `scripts/`, `setup/`, `projects/`): what any container is
-given (the `docker run` arguments), what the helper does, the firewall and the deploy steps idle-code runs on the PC.
+given (the `docker run` arguments), what the helper does, the firewall, and every command idle-code runs for a
+project.
 - Read-only in every container, idle-code's own builds included.
 - `scripts/deploy.sh` won't put live a commit that changes them unless I approved exactly that version (or it's run by
   hand with `IDLE_APPROVE_WALLS=1`), nor one with Docker or root flags (`--privileged`, `--cap-add`, the Docker socket,
@@ -328,9 +329,26 @@ given (the `docker run` arguments), what the helper does, the firewall and the d
 - A run that needs one changed writes the new version under `.walls-proposed/` (same paths). After the run it's moved
   aside, and a bar at the top of the page shows it with the change: **Apply** commits it, approves it and deploys it (a
   firewall change is loaded too); **Discard** drops it.
+
+**A project's commands** (decided 2026-12-17): Claude runs them; it can't change or add one without my Apply.
+- All of them are in `projects/<slug>/commands.toml`: the deploy steps, the check after deploying, the release, and
+  the helper's services, reads and actions. They replace any in config.toml (which no container sees either).
+- The commands don't run the project's own code on the PC, since its builds change that: music-hunter's Pi commands
+  are idle-code's own `projects/music-hunter/pi.py` (standard library; it only reads the code it sends, the built app
+  and the project's `.env`), not music-hunter's `pi` CLI. A step that has to run the project's code (building the
+  Android app runs its Gradle scripts) has `container = true`: it runs in the project's image, on its network, with
+  `/work` writable, git read-only, its secrets hidden except what `[container]` shows (the signing setup), and no
+  Claude.
+- Every run of a project with commands sees them read-only at `/idle-commands`. A build that needs one changed or
+  added writes the new version under `.commands-proposed/` in the project; it's moved aside after the run (the
+  project's own change is committed and deployed as usual) and shown in the same bar, limited to
+  `projects/<its slug>/`. Apply commits it to idle-code, deploys idle-code, then deploys the project again with it.
+  If the project's deploy failed while a proposal is waiting, the thread waits for Apply instead of retrying.
+- Proposals with links in them are dropped, so one can't carry in a file from this PC.
 - Left over: idle-code's other code still runs on the PC as me, so a deliberately hidden change there could reach
-  past the walls; the check catches the plain ways. And every project's deploy steps, and music-hunter's PC worker,
-  run that project's code on the PC: a project's container isn't the only place its code runs.
+  past the walls; the check catches the plain ways. Deploying still runs project code on the PC in two places:
+  `uv sync` (installing its dependencies) and music-hunter's PC worker, which is the app itself running here; moving
+  the worker into a container would close both **(open)**.
 
 **Prompt injection** (instructions hidden in content Claude reads), in any project:
 - Where it can come from: web pages, dependencies' code and docs, issue trackers, data a project takes in (scraped
