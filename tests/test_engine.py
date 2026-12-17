@@ -202,6 +202,11 @@ def test_feedback_notes_become_tickets(setup, monkeypatch):
     assert len(ts) == 1 and ts[0]["state"] == "triage" and ts[0]["now"] == 0
     m = db.messages(ts[0]["id"])[0]
     assert m["text"] == "skip is slow" and m["context"]["track"] == "abc" and m["context"]["page"] == "/player"
+    notes.append({"id": 3, "at": "z", "page": "/playlist/25", "text": "wrong song", "status": "new",
+                  "context": {"playlist_id": 25, "track_id": 701, "position_s": 2297}})   # as the Pi sends it now
+    e.feedback_step()
+    m = db.messages(db.threads("project = ?", ("demo",))[-1]["id"])[0]
+    assert m["context"]["position_s"] == 2297 and m["context"]["track_id"] == 701
 
 
 def test_enter_waits_for_tonight_and_ctrl_enter_runs_now(setup, monkeypatch):

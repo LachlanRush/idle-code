@@ -996,10 +996,14 @@ class Engine:
                 continue
             for n in sorted((n for n in notes if n["id"] > int(last)), key=lambda n: n["id"]):
                 ctx = {"note": n["id"], "at": n.get("at"), "page": n.get("page")}
-                try:
-                    ctx.update(json.loads(n.get("context") or "{}"))
-                except (TypeError, json.JSONDecodeError):
-                    pass
+                extra = n.get("context") or {}       # the Pi sends it as an object (older boxes: a JSON string)
+                if isinstance(extra, str):
+                    try:
+                        extra = json.loads(extra)
+                    except json.JSONDecodeError:
+                        extra = {}
+                if isinstance(extra, dict):
+                    ctx.update(extra)
                 self.new_ticket(p.slug, n["text"], {k: v for k, v in ctx.items() if v not in (None, "")})
                 db.kv_set(key, str(n["id"]))
         return False
