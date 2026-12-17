@@ -311,7 +311,7 @@ projects' runs) also gets, still inside its container:
   (instructions, git state, config) happen there; feature work is lodged as a ticket in that project.
 - **idle-code's run logs** (`/idle-logs`) besides the chats copy.
 - **The helper** (`idle_code/helper.py`): a small server on this PC, listening only on idle-code's container network
-  (`10.201.3.1:8781`; the firewall lets `idl-ic` and no other bridge reach it). Each run gets its own token, valid
+  (`10.201.3.1:8781`; idle-code's firewall and ufw let `idl-ic` and no other bridge reach it). Each run gets its own token, valid
   while it runs. Plan may only read: the journal of idle-code or a listed service, and a project's listed read
   commands (music-hunter: which code the Pi runs, the Pi's log, the app version). Builds may also deploy a project
   (push dev, its deploy steps and check), restart a listed service, run a listed action (music-hunter: `pi revert`,

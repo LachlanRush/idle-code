@@ -18,4 +18,9 @@ systemctl daemon-reload
 systemctl enable idle-code-firewall.service
 systemctl restart idle-code-firewall.service
 nft list table inet idle_code >/dev/null && echo "Firewall loaded."
+# ufw (its INPUT drops by default) must also let idle-code's own containers reach the helper (idle_code/helper.py).
+if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
+  ufw allow in on idl-ic to 10.201.3.1 port 8781 proto tcp comment 'idle-code: the helper' >/dev/null
+  echo "ufw lets idl-ic reach the helper."
+fi
 docker info --format '{{json .Runtimes}}' | grep -q nvidia && echo "Docker knows the nvidia runtime."
