@@ -8,6 +8,7 @@ Wants=network-online.target
 [Service]
 ExecStart=%h/.local/share/idle-code/app/.venv/bin/idle-code service music-hunter music-hunter-worker
 ExecStop=/usr/bin/docker stop -t 30 idle-mh-svc-music-hunter-worker
+SyslogIdentifier=music-hunter
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Restart=always
 RestartSec=30

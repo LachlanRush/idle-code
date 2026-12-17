@@ -12,7 +12,7 @@ deploy = [
   { run = "cd android && ./gradlew -q assembleRelease", when = ["android/"], container = true },
   { run = "python3 {idle}/projects/music-hunter/pi.py app", when = ["android/"] },
   { run = "python3 {idle}/projects/music-hunter/pi.py push" },
-  { run = "systemctl --user restart music-hunter-worker", when = ["src/", "pyproject.toml", "uv.lock"] },   # new code, packages
+  { run = "systemctl --user restart music-hunter-worker", when = ["src/", "config.toml", "pyproject.toml", "uv.lock", "tastetest/"] },   # new code, settings, packages
 ]
 check = "sleep 15; python3 {idle}/projects/music-hunter/pi.py code | grep -q {sha}"
 release = "{idle}/projects/music-hunter/release.sh"   # after a review session put approved work on main
@@ -24,9 +24,14 @@ feedback_log = "python3 {idle}/projects/music-hunter/pi.py log --around \"$IDLE_
 # (`idle-code service music-hunter <name>`, from its systemd unit, music-hunter-worker.service here), with its packages
 # in a volume of its own: `uv sync` there, at each start, is how new packages arrive.
 [services.music-hunter-worker]              # the PC worker: downloads and analyses tracks for the Pi's app
-run = "uv sync -q && exec /home/claude/venv/bin/music-hunter worker"
+# The taste-test environment measures vocals and mood for it (tastetest/vocals_server.py): its own volume over
+# tastetest/.venv, synced at start too; if that fails the worker still runs, without those measurements.
+run = """uv sync -q && { (cd tastetest && UV_PROJECT_ENVIRONMENT=/work/tastetest/.venv uv sync -q) \
+  || echo "The taste-test environment didn't install: vocals aren't measured"; } \
+  && exec /home/claude/venv/bin/music-hunter worker"""
 show = [".env", "secrets"]                  # its Pi token, the PIA proxy login and the YouTube cookies
 gpu = true
+volumes = { "tastetest/.venv" = "tastetest-venv" }
 
 [reads]                                     # any of idle-code's runs, Plan included
 pi-code = "python3 {idle}/projects/music-hunter/pi.py code"                   # which code the Pi runs

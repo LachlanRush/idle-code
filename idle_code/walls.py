@@ -102,7 +102,8 @@ def commands(slug: str) -> dict:
 
 def service_args(cfg: Config, p: Project, name: str) -> list[str]:
     """`docker run` for a project's service in its container ([services.<name>] in commands.toml): run (its command,
-    in /work), show (hidden files or folders it needs), gpu. It runs the project's code, which its builds change, so
+    in /work), show (hidden files or folders it needs), gpu, volumes ({path in the project: name}: a volume of its own
+    laid over that folder, e.g. another environment of the project's, so this PC's copy is never used or changed). It runs the project's code, which its builds change, so
     it gets what a build gets (its network, /work writable, git read-only), plus what it shows, and nothing of this PC.
     Its packages go in its own volume, so `uv sync` in its run installs them in there, not on this PC."""
     from . import claude                # claude imports this module
@@ -113,15 +114,20 @@ def service_args(cfg: Config, p: Project, name: str) -> list[str]:
     args = ["docker", "run", "--rm", "--init", "--name", service_container(p, name), "--network", p.network,
             "--memory", c["memory"], "--cpus", str(c["cpus"]), "--pids-limit", str(c["pids"]),
             "-e", "UV_PROJECT_ENVIRONMENT=/home/claude/venv", "-e", "PYTHONUNBUFFERED=1",
+            "-e", "UV_PYTHON_INSTALL_DIR=/home/claude/.cache/uv-python",   # Pythons uv fetches: kept, in the volume
             "-v", f"{p.path}:/work",
             "-v", f"idle-{p.short}-svc-venv:/home/claude/venv", "-v", f"idle-{p.short}-svc-cache:/home/claude/.cache"]
+    owned = ["/home/claude/venv", "/home/claude/.cache"]
+    for rel, vol in svc.get("volumes", {}).items():
+        args += ["-v", f"idle-{p.short}-svc-{vol}:/work/{rel}"]
+        owned.append(f"/work/{rel}")
     if svc.get("gpu") and c.get("gpu"):
         args += ["--gpus", "all"]
     args += hidden(Project(**{**p.__dict__, "hide_files": [f for f in p.hide_files if f not in shown],
                               "hide_dirs": [d for d in p.hide_dirs if d not in shown]}), "/work")
     if (p.path / ".git").is_dir():
         args += ["-v", f"{p.path}/.git:/work/.git:ro"]
-    inner = "sudo chown claude: /home/claude/venv /home/claude/.cache 2>/dev/null; cd /work && " + svc["run"]
+    inner = f"sudo chown claude: {' '.join(owned)} 2>/dev/null; cd /work && " + svc["run"]
     return args + [image, "bash", "-c", inner]
 
 
