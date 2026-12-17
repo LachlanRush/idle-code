@@ -1,0 +1,219 @@
+"""The helper (SPEC.md §11): what idle-code's own runs may ask of this PC, from inside their container.
+
+It listens only on idle-code's container network (walls.HELPER_PORT on its gateway; setup/firewall.nft lets idl-ic,
+and no other project's network, reach it). Each idle-code Plan or build run gets its own token for as long as it runs:
+Plan may only read, builds may also act. What a project offers beyond its deploy is listed in
+projects/<slug>/helper.toml. Like walls.py, this file is a wall: read-only in containers, changed only with Apply.
+"""
+from __future__ import annotations
+
+import logging
+import secrets
+import subprocess
+import threading
+
+from fastapi import FastAPI, Header, HTTPException
+from pydantic import BaseModel
+
+from . import db, gitops, walls
+
+log = logging.getLogger("idle-code")
+OUT_MAX = 20000                       # characters of a command's output given back (its end)
+
+
+class Helper:
+    def __init__(self, engine) -> None:
+        self.engine = engine
+        self.tokens: dict[str, dict] = {}     # token → {"thread": id, "kind": "ask" | "build"}
+        self.lock = threading.Lock()
+        self.url = ""                         # set once it listens: http://<gateway>:<port>
+
+    def issue(self, thread_id: int, kind: str) -> dict:
+        """For one run: what it's given (walls.docker_args' admin), with a token that works until revoke()."""
+        tok = secrets.token_urlsafe(24)
+        with self.lock:
+            self.tokens[tok] = {"thread": thread_id, "kind": kind}
+        env = {"IDLE_HELPER": self.url, "IDLE_HELPER_TOKEN": tok, "IDLE_THREAD": str(thread_id)}
+        env |= git_identity(self.engine.cfg.projects[self.engine.cfg.reports].path)
+        return {"env": env, "token": tok}
+
+    def revoke(self, admin: dict | None) -> None:
+        if admin:
+            with self.lock:
+                self.tokens.pop(admin["token"], None)
+
+    def caller(self, authorization: str | None) -> dict:
+        tok = (authorization or "").removeprefix("Bearer ").strip()
+        with self.lock:
+            who = self.tokens.get(tok)
+        if not who:
+            raise HTTPException(401, "No valid token: use $IDLE_HELPER_TOKEN")
+        return who
+
+
+def git_identity(repo) -> dict:
+    """Commits Claude makes in other projects carry my name, as idle-code's own do."""
+    env = {}
+    for key, names in (("user.name", ("GIT_AUTHOR_NAME", "GIT_COMMITTER_NAME")),
+                       ("user.email", ("GIT_AUTHOR_EMAIL", "GIT_COMMITTER_EMAIL"))):
+        v = gitops.git(repo, "config", key, check=False).stdout.strip()
+        if v:
+            env |= {n: v for n in names}
+    return env
+
+
+def sh(command: str, cwd, timeout: int = 600) -> dict:
+    try:
+        r = subprocess.run(["bash", "-c", command], cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "output": f"timed out after {timeout} s"}
+    return {"ok": r.returncode == 0, "exit": r.returncode, "output": (r.stdout + r.stderr)[-OUT_MAX:]}
+
+
+class Named(BaseModel):
+    project: str
+    name: str
+
+
+class OfProject(BaseModel):
+    project: str
+
+
+class Unit(BaseModel):
+    unit: str
+
+
+class ThreadRef(BaseModel):
+    thread: int
+
+
+class Ticket(BaseModel):
+    project: str
+    text: str
+    now: bool = False
+
+
+def create_helper_app(helper: Helper) -> FastAPI:
+    app = FastAPI(title="idle-code helper", docs_url=None, redoc_url=None, openapi_url=None)
+    engine = helper.engine
+    cfg = engine.cfg
+
+    def project(slug: str):
+        if slug not in cfg.projects:
+            raise HTTPException(404, f"No project {slug!r}; there are: {', '.join(cfg.projects)}")
+        return cfg.projects[slug]
+
+    def build_only(who: dict) -> None:
+        if who["kind"] != "build":
+            raise HTTPException(403, "Plan can only read: switch to Build for this")
+
+    def units() -> dict[str, str]:
+        """unit → project, for the journal and restarts. idle-code's own service: journal only."""
+        out = {}
+        for slug in cfg.projects:
+            for u in walls.helper_rules(slug)["services"]:
+                out[u] = slug
+        return out
+
+    @app.get("/")
+    def offers(authorization: str | None = Header(None)):
+        who = helper.caller(authorization)
+        projects = {}
+        for slug in cfg.projects:
+            r = walls.helper_rules(slug)
+            projects[slug] = {"services": r["services"], "reads": list(r["reads"]),
+                              "actions": list(r["actions"]) if who["kind"] == "build" else []}
+        calls = {
+            "GET /journal?unit=<unit>&lines=200": "the journal of idle-code or a project's service",
+            "POST /run {project, name}": "run one of a project's reads (any run) or actions (builds)",
+        }
+        if who["kind"] == "build":
+            calls |= {
+                "POST /deploy {project}": "push its dev branch and run its deploy steps and check (not idle-code: "
+                                          "its own changes deploy when this build finishes)",
+                "POST /restart {unit}": "restart a project's service",
+                "POST /requeue {thread}": "put a stuck or waiting thread back in the queue, to carry on now",
+                "POST /ticket {project, text, now}": "lodge a ticket in a project (now: build it straight away)",
+            }
+        return {"you": who, "calls": calls, "journal": ["idle-code", *units()], "projects": projects,
+                "usage": 'curl -s -H "Authorization: Bearer $IDLE_HELPER_TOKEN" -H "Content-Type: application/json" '
+                         '$IDLE_HELPER/run -d \'{"project": "...", "name": "..."}\''}
+
+    @app.get("/journal")
+    def journal(unit: str, lines: int = 200, authorization: str | None = Header(None)):
+        helper.caller(authorization)
+        if unit != "idle-code" and unit not in units():
+            raise HTTPException(403, f"Not a listed service: {unit}")
+        lines = max(1, min(lines, 3000))
+        return sh(f"journalctl --user -u {unit} -n {lines} --no-pager", cwd="/", timeout=60)
+
+    @app.post("/run")
+    def run(body: Named, authorization: str | None = Header(None)):
+        who = helper.caller(authorization)
+        p = project(body.project)
+        r = walls.helper_rules(p.slug)
+        if body.name in r["reads"]:
+            cmd = r["reads"][body.name]
+        elif body.name in r["actions"]:
+            build_only(who)
+            cmd = r["actions"][body.name]
+        else:
+            raise HTTPException(404, f"{p.slug} lists no {body.name!r}")
+        log.info("helper: #%s ran %s %s", who["thread"], p.slug, body.name)
+        return sh(cmd, cwd=p.path)
+
+    @app.post("/deploy")
+    def deploy(body: OfProject, authorization: str | None = Header(None)):
+        who = helper.caller(authorization)
+        build_only(who)
+        p = project(body.project)
+        if p.slug == cfg.reports:
+            raise HTTPException(400, "idle-code's own changes deploy when this build finishes")
+        if gitops.has_changes(p):
+            raise HTTPException(409, f"{p.slug} has uncommitted changes: commit them first")
+        branch = gitops.git(p, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip()
+        if branch != p.dev_branch:
+            raise HTTPException(409, f"{p.slug} is on {branch}, not {p.dev_branch}")
+        sha = gitops.head(p)
+        pushed, err = gitops.push(p, p.dev_branch) if p.push else (True, "")
+        ok, out = gitops.deploy(p, sha)
+        log.info("helper: #%s deployed %s %s: %s", who["thread"], p.slug, sha, "ok" if ok else "failed")
+        return {"ok": ok, "sha": sha, "pushed": pushed, "push_error": err[-1000:], "output": out[-OUT_MAX:]}
+
+    @app.post("/restart")
+    def restart(body: Unit, authorization: str | None = Header(None)):
+        who = helper.caller(authorization)
+        build_only(who)
+        if body.unit not in units():
+            raise HTTPException(403, f"Not a listed service: {body.unit}")
+        log.info("helper: #%s restarted %s", who["thread"], body.unit)
+        return sh(f"systemctl --user restart {body.unit} && systemctl --user is-active {body.unit}", cwd="/",
+                  timeout=120)
+
+    @app.post("/requeue")
+    def requeue(body: ThreadRef, authorization: str | None = Header(None)):
+        who = helper.caller(authorization)
+        build_only(who)
+        t = db.thread(body.thread)
+        if not t:
+            raise HTTPException(404, "No such thread")
+        if t["id"] == who["thread"]:
+            raise HTTPException(400, "That's this thread")
+        with engine.run_lock:
+            running = t["id"] in engine.running
+        if running:
+            raise HTTPException(409, f"#{t['id']} is running now")
+        db.update_thread(t["id"], state="queued", now=1, resume=1)
+        db.add_message(t["id"], "idle", f"Put back in the queue by idle-code #{who['thread']}.")
+        engine.build_wake.set()
+        return {"ok": True, "thread": t["id"]}
+
+    @app.post("/ticket")
+    def ticket(body: Ticket, authorization: str | None = Header(None)):
+        who = helper.caller(authorization)
+        build_only(who)
+        p = project(body.project)
+        tid = engine.new_ticket(p.slug, body.text + f"\n\n(Lodged by idle-code #{who['thread']}.)", now=body.now)
+        return {"ok": True, "thread": tid}
+
+    return app

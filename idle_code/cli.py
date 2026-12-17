@@ -15,12 +15,22 @@ def serve(cfg: config.Config) -> None:
     from .engine import Engine
     from .web import create_app
 
+    from . import walls
+    from .helper import create_helper_app
+
     engine = Engine(cfg)
-    engine.start()
     app = create_app(engine)
+    # The helper: only on idle-code's container network, for its own runs (SPEC.md §11).
+    helper_host = walls.helper_host(cfg)
+    if helper_host:
+        engine.helper.url = f"http://{helper_host}:{walls.HELPER_PORT}"
+    engine.start()
 
     async def main():
         servers = [uvicorn.Server(uvicorn.Config(app, host=h, port=cfg.port, log_level="warning")) for h in cfg.hosts]
+        if helper_host:
+            servers.append(uvicorn.Server(uvicorn.Config(create_helper_app(engine.helper), host=helper_host,
+                                                         port=walls.HELPER_PORT, log_level="warning")))
         await asyncio.gather(*(s.serve() for s in servers))
 
     asyncio.run(main())

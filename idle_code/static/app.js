@@ -423,6 +423,7 @@ function draw() {
   if (drag) { drag.missed = true; return; }    // not under my finger (it may become a drag): drawn when I let go
   if (!board) return;
   renderLoginBar();
+  renderWallsBar();
   const slugs = board.projects.map((p) => p.slug);
   let {slug, sel, chat} = where();
   // idle-code itself has no tab: the brand opens it, and it's always built first (the server puts it first).
@@ -720,6 +721,22 @@ function renderLoginBar() {
   bar.hidden = !text;
   const html = text ? `${text}<button class="btn primary" data-login>Renew login</button>` : "";
   if (bar.dataset.html !== html) { bar.innerHTML = html; bar.dataset.html = html; }
+}
+// ---------- A proposed change to the walls (what containers can do): mine to apply or discard ----------
+function renderWallsBar() {
+  const bar = $("#walls-bar"), w = board.walls || [];
+  bar.hidden = !w.length;
+  const html = w.map((p) => `<div class="walls-item">${I.pause}<span>#${p.thread} ${esc(p.title || "")} wants to change what
+    containers can do: ${p.files.map(esc).join(", ")}.</span>
+    <details><summary>Change</summary><pre>${esc(p.diff)}</pre></details>
+    <button class="btn" data-walls-discard="${p.thread}">Discard</button>
+    <button class="btn primary" data-walls-apply="${p.thread}">Apply</button></div>`).join("");
+  if (bar.dataset.html !== html) { bar.innerHTML = html; bar.dataset.html = html; }
+}
+async function wallsDo(id, what, btn) {
+  btn.disabled = true;
+  try { await post(`/api/walls/${id}/${what}`); await loadBoard(); }
+  catch (err) { alert(`Couldn't ${what}: ` + errText(err)); btn.disabled = false; }
 }
 const L = {state: "idle", url: "", error: ""};
 async function openLogin() {
@@ -1091,6 +1108,8 @@ document.addEventListener("click", async (e) => {
   if (el("[data-doc-close]") || e.target.id === "doc") return closeDoc();
   if (el("[data-quote]")) return quoteDoc();
   if (el("[data-report-cancel]") || e.target.id === "report") return closeReport();
+  if (el("[data-walls-apply]")) return wallsDo(el("[data-walls-apply]").dataset.wallsApply, "apply", el("[data-walls-apply]"));
+  if (el("[data-walls-discard]")) return wallsDo(el("[data-walls-discard]").dataset.wallsDiscard, "discard", el("[data-walls-discard]"));
   if (el("[data-login]")) return openLogin();
   if (el("[data-login-close]") || e.target.id === "login") return closeLogin();
   if (el("[data-login-start]")) return startLogin();

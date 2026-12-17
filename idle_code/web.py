@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -124,7 +125,7 @@ def create_app(engine: Engine) -> FastAPI:
                          "review": sum(1 for t in review if t["project"] == slug)})
         return {"projects": cols, "usage": budget.status(cfg), "status": engine.status, "version": VERSION,
                 "reports": cfg.reports if cfg.reports in cfg.projects else None, "login": engine.login_status(),
-                "tools": tools.for_page()}
+                "tools": tools.for_page(), "walls": engine.walls_pending()}
 
     # --- idle-code's Claude login: renewed on the page (a sign-in for idle-code's own account) ---
     @app.get("/api/login")
@@ -144,6 +145,19 @@ def create_app(engine: Engine) -> FastAPI:
     @app.post("/api/login/cancel")
     def login_cancel():
         return engine.renewal.cancel()
+
+    # --- a proposed change to the walls (what containers can do): applied or discarded by me (SPEC.md §11) ---
+    @app.post("/api/walls/{tid}/apply")
+    def walls_apply(tid: int):
+        check_thread(tid)
+        threading.Thread(target=engine.apply_walls, args=(tid,), daemon=True, name="walls").start()
+        return {"ok": True}
+
+    @app.post("/api/walls/{tid}/discard")
+    def walls_discard(tid: int):
+        check_thread(tid)
+        engine.discard_walls(tid)
+        return {"ok": True}
 
     @app.post("/api/projects/order")
     def set_order(body: Order):

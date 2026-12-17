@@ -1,0 +1,15 @@
+# What idle-code's own runs may have the helper do for music-hunter (idle_code/helper.py). Commands run in
+# ~/Projects/music-hunter on the PC, with its secrets. A wall: changed only with Apply on the page.
+services = ["music-hunter-worker"]          # the PC worker: its journal (any run), restart (builds)
+
+[reads]                                     # any run, Plan included
+pi-code = "uv run -q music-hunter pi code"                      # which code the Pi runs
+pi-log = "uv run -q music-hunter pi log --lines 400"            # the Pi app's log
+pi-log-long = "uv run -q music-hunter pi log --lines 3000"
+app-version = "curl -s -m 10 http://100.90.89.29:8765/app/latest.json"   # the phone app the Pi offers
+
+[actions]                                   # builds only
+pi-revert = "uv run -q music-hunter pi revert"                  # back to the released code on the Pi
+pi-restart = "uv run -q music-hunter pi restart"                # restart the add-on (Home Assistant)
+pi-app = "uv run -q music-hunter pi app"                        # send the latest signed Android build to the Pi
+snapshot = "uv run -q music-hunter snapshot"                    # the Pi's databases and log into runs/pi/<time>/ (~1 GB, minutes)

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import difflib
 import json
 import logging
 import os
@@ -12,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import budget, claude, db, gitops, login, projects_admin, tools
+from . import budget, claude, db, gitops, helper, login, projects_admin, tools, walls
 from .config import DATA_DIR, REPO, Config, Project
 
 log = logging.getLogger("idle-code")
@@ -22,6 +23,7 @@ PROMPTS = REPO / "prompts"
 RESTART_FLAG = DATA_DIR / "restart"
 GOOD_FILE = DATA_DIR / "app-good"
 ROLLED_BACK = DATA_DIR / "rolled-back"
+WALLS_DIR = DATA_DIR / "walls-proposed"     # proposed changes to the walls, per thread, until Apply or Discard
 
 
 def _version() -> str:
@@ -115,6 +117,7 @@ class Engine:
         self.edit_lock = threading.Lock()     # an edit and the end of a Plan answer don't overlap
         self.chatting: dict[int, str] = {}    # thread id → what's being done for it: sorting, a check, a Plan answer
         self.chat_lock = threading.Lock()     # for chatting
+        self.helper = helper.Helper(self)     # what idle-code's own runs may ask of this PC (helper.py)
 
     # --- lifecycle --------------------------------------------------------------------------------------------------
 
@@ -473,10 +476,14 @@ class Engine:
         model = self.cfg.models.get("ask", self.cfg.models["build"])
         edits = self.edits.get(t["id"], 0)
         # In a copy of the session (fork): the session stays as it was before this answer, for a Stop or an edit.
-        r = self._record("ask", t, p, model, lambda logfile, on_start: claude.run(
-            self.cfg, p, kind="ask", prompt=prompt, system=prompt_file("ask.md"), model=model,
-            session_id=t["session_id"], fork=True, readonly=True, attachments=attachments_dir(p.slug),
-            timeout_s=1800, log_path=logfile, on_start=on_start))
+        admin = self._admin(t, "ask", p)
+        try:
+            r = self._record("ask", t, p, model, lambda logfile, on_start: claude.run(
+                self.cfg, p, kind="ask", prompt=prompt, system=prompt_file("ask.md"), model=model,
+                session_id=t["session_id"], fork=True, readonly=True, attachments=attachments_dir(p.slug),
+                timeout_s=1800, log_path=logfile, on_start=on_start, admin=admin))
+        finally:
+            self.helper.revoke(admin)
         with self.edit_lock:
             if self.edits.get(t["id"], 0) != edits:   # I edited a message meanwhile: the edited version is answered
                 return
@@ -660,6 +667,7 @@ class Engine:
             db.update_thread(t["id"], stashed=0)
         db.update_thread(t["id"], state="building")
         start = gitops.head(p)               # what idle-code's commit of this build goes on top of
+        elsewhere = len(db.commits("thread_id = ? AND project != ?", (t["id"], p.slug)))   # idle-code's: in others
 
         if t["resume"]:
             msgs = db.unseen_messages(t["id"])
@@ -705,6 +713,7 @@ class Engine:
                                f"Build stopped before finishing ({r.error[:300]}); it carries on next time.")
                 return
             d = r.data or {}
+            self._take_proposal(t, p)                         # a proposed change to the walls: for Apply or Discard
             if (d.get("ask") or "").strip():
                 db.update_thread(t["id"], ask=d["ask"].strip()[:200])
             t = db.thread(t["id"])
@@ -725,8 +734,9 @@ class Engine:
                                  **self._after_run(t))
                 return
             plan = d.get("then") == "plan" or bool(tool)      # try it, then we keep talking: back to Plan
-            if not gitops.has_changes(p):                     # an answer, or nothing needed changing
-                self._finish(t, reply, d.get("review_point"), changed=False, details=details, plan=plan)
+            if not gitops.has_changes(p):                     # an answer, nothing needed changing, or (idle-code)
+                fixed = len(db.commits("thread_id = ? AND project != ?", (t["id"], p.slug))) > elsewhere  # elsewhere
+                self._finish(t, reply, d.get("review_point"), changed=fixed, details=details, plan=plan)
                 return
             sha = gitops.commit(p, t["id"], t["title"], reply)
             start = gitops.head(p)
@@ -746,6 +756,11 @@ class Engine:
                 if stage and stage.kind == "work" and tool.stage(t["stage"] + 1):   # done: on to the next stage
                     db.update_thread(t["id"], stage=t["stage"] + 1)
                 self._finish(t, reply, point, details=details, plan=plan, docs=docs)
+                return
+            if walls.REFUSED in out:                          # it changes the walls: nothing a build can fix
+                db.add_message(t["id"], "idle", "This is committed but not live: it changes what containers can do, "
+                                                "which needs my Apply.\n\n" + out[-1500:])
+                db.update_thread(t["id"], state="waiting", now=0, resume=0)
                 return
             attempts = t["attempts"] + 1
             db.update_thread(t["id"], attempts=attempts)
@@ -779,9 +794,17 @@ class Engine:
         timeout = full
         if not t["now"]:                          # a night build ends with the night: the day's windows are mine
             timeout = max(60, min(full, int(budget.night_left(self.cfg))))
-        r = self._record("build", t, p, model, lambda logfile, on_start: claude.run(
-            self.cfg, p, kind="build", prompt=prompt, system=system, model=model, session_id=t["session_id"],
-            attachments=attachments_dir(p.slug), timeout_s=timeout, log_path=logfile, on_start=on_start))
+        admin = self._admin(t, "build", p)
+        heads = self._other_heads(p) if admin else {}
+        try:
+            r = self._record("build", t, p, model, lambda logfile, on_start: claude.run(
+                self.cfg, p, kind="build", prompt=prompt, system=system, model=model, session_id=t["session_id"],
+                attachments=attachments_dir(p.slug), timeout_s=timeout, log_path=logfile, on_start=on_start,
+                admin=admin))
+        finally:
+            self.helper.revoke(admin)
+            if admin:
+                self._record_other_commits(t, heads)
         r.started_work = not r.auth_failed or (r.turns or 0) > 1
         if not r.started_work:                    # refused before it did anything: as if it never ran
             return r
@@ -794,6 +817,107 @@ class Engine:
             db.update_thread(t["id"], session_id=r.session_id)
             t["session_id"] = r.session_id
         return r
+
+    # --- idle-code's own runs: other projects and the helper (SPEC.md §11) -------------------------------------------
+
+    def _admin(self, t: dict, kind: str, p: Project) -> dict | None:
+        """idle-code's own Plan and build runs reach the other projects and the helper; nothing else does."""
+        if p.slug != self.cfg.reports or not self.helper.url:
+            return None
+        return self.helper.issue(t["id"], kind)
+
+    def _other_heads(self, p: Project) -> dict[str, str]:
+        heads = {}
+        for q in self.cfg.projects.values():
+            if q.slug != p.slug and (q.path / ".git").is_dir():
+                heads[q.slug] = gitops.git(q, "rev-parse", "HEAD", check=False).stdout.strip()
+        return heads
+
+    def _record_other_commits(self, t: dict, heads: dict[str, str]) -> None:
+        """Commits an idle-code build made in another project: listed on its thread, and pushed."""
+        for slug, before in heads.items():
+            q = self.cfg.projects.get(slug)
+            if not q or not before:
+                continue
+            new = gitops.git(q, "rev-list", "--reverse", f"{before}..HEAD", check=False).stdout.split()
+            for sha in new:
+                db.add_commit(t["id"], slug, sha[:7])
+            if new:
+                log.info("#%s committed %s in %s", t["id"], len(new), slug)
+                if q.push:
+                    gitops.push(q, q.dev_branch)
+
+    def _take_proposal(self, t: dict, p: Project) -> None:
+        """A build's proposed change to the walls (.walls-proposed/): kept aside for Apply or Discard on the page."""
+        src = p.path / walls.PROPOSALS
+        if p.slug != self.cfg.reports or not src.is_dir():
+            return
+        files = sorted(str(f.relative_to(src)) for f in src.rglob("*") if f.is_file())
+        dest = WALLS_DIR / str(t["id"])
+        shutil.rmtree(dest, ignore_errors=True)
+        if files:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(dest))
+            db.add_message(t["id"], "idle", "This proposes a change to the walls (" + ", ".join(files) + "). It isn't "
+                                            "applied: Apply or Discard it in the bar at the top of the page.")
+        else:
+            shutil.rmtree(src, ignore_errors=True)
+
+    def walls_pending(self) -> list[dict]:
+        """Proposed changes to the walls, for the page: thread, files and the change."""
+        out = []
+        p = self.cfg.projects.get(self.cfg.reports)
+        if not p or not WALLS_DIR.is_dir():
+            return out
+        for d in sorted(WALLS_DIR.iterdir(), key=lambda d: d.name):
+            t = db.thread(int(d.name)) if d.name.isdigit() else None
+            if not t:
+                continue
+            files = sorted(str(f.relative_to(d)) for f in d.rglob("*") if f.is_file())
+            diff = []
+            for f in files:
+                old = (p.path / f).read_text().splitlines(True) if (p.path / f).is_file() else []
+                diff += difflib.unified_diff(old, (d / f).read_text().splitlines(True), f"a/{f}", f"b/{f}")
+            out.append({"thread": t["id"], "title": t["title"], "files": files, "diff": "".join(diff)[-20000:]})
+        return out
+
+    def apply_walls(self, thread_id: int) -> None:
+        """Apply: the proposed files go in, as one commit, approved and deployed (and the firewall loaded)."""
+        p = self.project(self.cfg.reports)
+        src = WALLS_DIR / str(thread_id)
+        with self.lock:
+            if not src.is_dir():
+                return
+            files = sorted(str(f.relative_to(src)) for f in src.rglob("*") if f.is_file())
+            bad = [f for f in files if not any(f == w or f.startswith(w + "/") for w in walls.WALL_PATHS)]
+            if bad:
+                db.add_message(thread_id, "idle", "Not applied: these aren't wall files: " + ", ".join(bad))
+                shutil.rmtree(src, ignore_errors=True)
+                return
+            for f in files:
+                (p.path / f).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src / f, p.path / f)
+            gitops.git(p, "add", "--", *files)
+            gitops.git(p, "commit", "-q", "-m", f"#{thread_id} Walls: applied from the page" + gitops.TRAILER,
+                       "--", *files)
+            sha = gitops.head(p)
+            db.add_commit(thread_id, p.slug, sha)
+            if p.push:
+                gitops.push(p, p.dev_branch)
+            walls.approve(p.path, sha)
+            notes = []
+            if "setup/firewall.nft" in files:
+                ok, out = walls.install_firewall(p.path)
+                notes.append("The firewall is loaded." if ok else "Loading the firewall failed: " + out)
+            ok, out = gitops.deploy(p, sha)
+            notes.append(f"Applied as {sha}; it goes live when idle-code is idle." if ok
+                         else f"Applied as {sha}, but deploying it failed:\n{out[-1500:]}")
+            shutil.rmtree(src, ignore_errors=True)
+            db.add_message(thread_id, "idle", " ".join(notes))
+
+    def discard_walls(self, thread_id: int) -> None:
+        shutil.rmtree(WALLS_DIR / str(thread_id), ignore_errors=True)
+        db.add_message(thread_id, "idle", "Discarded the proposed change to the walls.")
 
     def _after_run(self, t: dict, done: bool = False) -> dict:
         """Messages I sent while it ran go in a next run (with the 'now' they were sent with). Otherwise a finished change
@@ -1146,7 +1270,7 @@ class Engine:
             moved, held, release_out = gitops.to_main(p, pending)
             with db.connect() as c:
                 for tid in moved:
-                    c.execute("UPDATE commits SET on_main = 1 WHERE thread_id = ?", (tid,))
+                    c.execute("UPDATE commits SET on_main = 1 WHERE thread_id = ? AND project = ?", (tid, project))
                     c.execute("UPDATE threads SET review_state = 'released' WHERE id = ? AND review_state = 'passed'",
                               (tid,))
             for tid, why in held.items():

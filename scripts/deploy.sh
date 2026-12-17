@@ -12,6 +12,23 @@ if [ "$sha" = "$old" ] && [ "${2:-}" != "--force" ]; then
   exit 0
 fi
 
+# The walls (SPEC.md §11, idle_code/walls.py): a change to them goes live only as I approved it with Apply on the page
+# (or by hand: IDLE_APPROVE_WALLS=1). idle_code/walls.py's walls_id works the id out the same way.
+walls="idle_code/walls.py idle_code/helper.py scripts setup projects"
+walls_id() { git -C "$app" ls-tree -r "$1" -- $walls | sha256sum | cut -c1-64; }
+if [ "$(walls_id "$old")" != "$(walls_id "$sha")" ] && [ "${IDLE_APPROVE_WALLS:-}" != 1 ] &&
+   [ "$(cat "$data/walls-approved" 2>/dev/null || true)" != "$(walls_id "$sha")" ]; then
+  echo "walls: refused: ${sha:0:7} changes the walls ($(git -C "$app" diff --name-only "$old" "$sha" -- $walls |
+    tr '\n' ' ')) without my Apply" >&2
+  exit 3
+fi
+# Nor may anything outside them give a container more, or reach for root.
+risky="--privileged|--cap-add|docker[.]sock|--security-opt|--(pid|network|ipc|uts)[= ]host|--userns|--device|[\"' ]nft[\"' ]|\bsudo\b"
+if hits=$(git -C "$app" grep -n -E -e "$risky" "$sha" -- 'idle_code/*.py' ':!idle_code/walls.py' ':!idle_code/helper.py'); then
+  printf 'walls: refused: %s has this outside the walls:\n%s\n' "${sha:0:7}" "$hits" >&2
+  exit 3
+fi
+
 loads() {   # it installs, its config loads, and its page and engine build, on scratch data
   local scratch rc
   scratch=$(mktemp -d)

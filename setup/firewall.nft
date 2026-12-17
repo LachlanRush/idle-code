@@ -28,6 +28,8 @@ table inet idle_code {
 
   chain input {
     type filter hook input priority filter - 10; policy accept;
+    # idle-code's own runs reach its helper (idle_code/helper.py: token per run, a fixed list of actions).
+    iifname "idl-ic" ip daddr 10.201.3.1 tcp dport 8781 accept comment "idle-code: the helper"
     iifname "idl-*" drop comment "nothing on this PC itself"
   }
 }

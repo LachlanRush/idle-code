@@ -15,6 +15,7 @@ from pathlib import Path
 
 from . import config as cfgmod
 from . import db
+from .walls import CONTAINER_PREP, docker_args  # noqa: F401 (docker_args: also used from here)
 from .config import Config, Project
 
 
@@ -149,37 +150,6 @@ def project_image(cfg: Config, p: Project) -> tuple[str, str]:
                                          "image. Fix the Dockerfile. Its error:\n" + b.stderr[-2000:])
 
 
-def docker_args(cfg: Config, p: Project, name: str, image: str, run_dir: Path, *, readonly: bool, hardware: bool,
-                attachments: Path | None) -> list[str]:
-    c = cfg.container
-    args = ["docker", "run", "--rm", "--name", name, "--network", p.network,
-            "--memory", c["memory"], "--cpus", str(c["cpus"]), "--pids-limit", str(c["pids"]),
-            "-e", "CLAUDE_CODE_OAUTH_TOKEN", "-e", "UV_PROJECT_ENVIRONMENT=/home/claude/venv",
-            "-e", "NODE_PATH=/usr/lib/node_modules",   # so require('playwright') finds the global install
-            "-v", f"{p.path}:/work" + (":ro" if readonly else "")]
-    if hardware and c.get("gpu"):
-        args += ["--gpus", "all"]
-    if hardware and c.get("kvm") and Path("/dev/kvm").exists():
-        args += ["--device", "/dev/kvm"]
-    if p.env_file.exists():
-        args += ["--env-file", str(p.env_file)]
-    for f in p.hide_files:
-        if (p.path / f).exists():
-            args += ["-v", f"/dev/null:/work/{f}:ro"]
-    for d in p.hide_dirs:
-        if (p.path / d).is_dir():
-            args += ["--mount", f"type=tmpfs,destination=/work/{d}"]
-    if not readonly and (p.path / ".git").is_dir():
-        # git is read-only in a build: Claude can't commit, check out or reset; idle-code commits and deploys (§7)
-        args += ["-v", f"{p.path}/.git:/work/.git:ro"]
-    for vol, dest in (("claude", "/home/claude/.claude"), ("cache", "/home/claude/.cache"), ("venv", "/home/claude/venv")):
-        args += ["-v", f"idle-{p.short}-{vol}:{dest}"]
-    args += ["-v", f"{run_dir}:/idle:ro"]
-    if attachments and attachments.is_dir():
-        args += ["-v", f"{attachments}:/idle-attachments:ro"]
-    return args + [image]
-
-
 CHATS_NOTE = """
 
 ## idle-code's chats
@@ -191,12 +161,36 @@ thread its merged_into points at; a report's message has report_of in its contex
 """
 
 
+ADMIN_NOTE = """
+
+## Beyond idle-code: my other projects and this PC
+You're idle-code's own chat, so you can look into and fix my other projects and their setup, not just idle-code.{plan}
+- Every other project is at /projects/<slug>, its secret files hidden. In a build it's writable, git included: commit
+  what you change there yourself, on its dev branch, with a message starting "idle-code #<this thread>: ", and leave
+  nothing uncommitted there. Fix a project's setup there yourself (its instructions, git state, config); a change
+  to what the project does (a feature, a bug in its app) goes to that project as a ticket. For uv in one of them, set UV_PROJECT_ENVIRONMENT=/tmp/venv-<slug> (the default
+  environment is idle-code's).
+- idle-code's run logs are in /idle-logs (run-<id>.jsonl, the id from chats.db's runs table).
+- The helper does what can't be done from in here: deploy a project, restart its services, read their logs, run a
+  project's listed commands (e.g. which version the Pi runs), put a stuck thread back in the queue, lodge a ticket in
+  a project. `curl -s -H "Authorization: Bearer $IDLE_HELPER_TOKEN" $IDLE_HELPER/` says what it offers and how.
+  Deploy a project after committing a change to it there, or it isn't live.
+- The walls (idle_code/walls.py, idle_code/helper.py, scripts/, setup/, projects/) are read-only. If one needs
+  changing, write the whole new version of each file under /work/.walls-proposed/ (same paths) and tell me why: I
+  apply or discard it on the page.
+"""
+PLAN_LIMIT = (" This is Plan: the folders are read-only, and the helper only answers reads (logs, listed read "
+              "commands, what it offers).")
+
+
 def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: str, session_id: str | None = None,
         readonly: bool = False, attachments: Path | None = None, timeout_s: int | None = None,
-        log_path: Path | None = None, persist: bool = True, fork: bool = False, on_start=None) -> Result:
+        log_path: Path | None = None, persist: bool = True, fork: bool = False, on_start=None,
+        admin: dict | None = None) -> Result:
     """fork: carry on the session in a copy of it, with a new id, leaving the session itself as it was (Plan runs:
     a stopped answer leaves no trace, and editing a message goes back to the copy from before it).
-    on_start(container name): called once the run has started, so it can be stopped."""
+    on_start(container name): called once the run has started, so it can be stopped.
+    admin: idle-code's own Plan and build runs: {"env": {...}} for the helper (walls.docker_args, ADMIN_NOTE)."""
     run_dir = cfgmod.DATA_DIR / "run-inputs" / uuid.uuid4().hex[:12]
     run_dir.mkdir(parents=True)
     image, note = project_image(cfg, p) if kind == "build" else (cfg.container["base_image"], "")
@@ -208,6 +202,8 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
             system += CHATS_NOTE
         except sqlite3.Error:
             pass
+        if admin is not None:
+            system += ADMIN_NOTE.format(plan=PLAN_LIMIT if readonly else "")
     (run_dir / "prompt.md").write_text(prompt)
     (run_dir / "system.md").write_text(system)
     name = f"idle-{p.short}-{kind}-{uuid.uuid4().hex[:6]}"
@@ -224,12 +220,11 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
             claude += " --fork-session"
     if not persist:
         claude += " --no-session-persistence"
-    inner = ("sudo chown claude: /home/claude/.claude /home/claude/.cache /home/claude/venv 2>/dev/null; "
-             "cd /work && " + claude + " </dev/null")
+    inner = CONTAINER_PREP + "cd /work && " + claude + " </dev/null"
     cmd = docker_args(cfg, p, name, image, run_dir, readonly=readonly, hardware=(kind == "build"),
-                      attachments=attachments) + ["bash", "-c", inner]
+                      attachments=attachments, admin=admin) + ["bash", "-c", inner]
     tok = token(cfg)
-    env = {**os.environ, "CLAUDE_CODE_OAUTH_TOKEN": tok}
+    env = {**os.environ, **((admin or {}).get("env") or {}), "CLAUDE_CODE_OAUTH_TOKEN": tok}
     log_path = log_path or (cfgmod.DATA_DIR / "logs" / f"{name}.jsonl")
     log_path.parent.mkdir(parents=True, exist_ok=True)
     timed_out = False

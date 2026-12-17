@@ -302,6 +302,35 @@ idle-code's account and paste back the code, and idle-code tries the new token, 
 **What Claude can't do, by design:** push, deploy, release, sign the Android app, or reach anything of mine outside
 the project. idle-code does those on the PC, outside the container.
 
+**idle-code's own chats reach further** (decided 2026-12-17, after music-hunter #79 got stuck where neither its own
+builds nor an idle-code chat could see or fix it). Every idle-code Plan answer and build (not sorting, not other
+projects' runs) also gets, still inside its container:
+- **The other projects:** each at `/projects/<slug>`, its secret files hidden. Read-only in Plan. In a build writable,
+  git included: Claude commits what it changes there itself, on that project's dev, with "idle-code #<thread>: " in
+  front, and idle-code lists those commits on the idle-code thread and pushes them. Fixes to a project's setup
+  (instructions, git state, config) happen there; feature work is lodged as a ticket in that project.
+- **idle-code's run logs** (`/idle-logs`) besides the chats copy.
+- **The helper** (`idle_code/helper.py`): a small server on this PC, listening only on idle-code's container network
+  (`10.201.3.1:8781`; the firewall lets `idl-ic` and no other bridge reach it). Each run gets its own token, valid
+  while it runs. Plan may only read: the journal of idle-code or a listed service, and a project's listed read
+  commands (music-hunter: which code the Pi runs, the Pi's log, the app version). Builds may also deploy a project
+  (push dev, its deploy steps and check), restart a listed service, run a listed action (music-hunter: `pi revert`,
+  `pi restart`, `pi app`, snapshot), put a stuck thread back in the queue, and lodge a ticket. idle-code runs these
+  on the PC with its own secrets: the container never sees them. The lists are in `projects/<slug>/helper.toml`.
+
+**The walls** (`idle_code/walls.py`, `idle_code/helper.py`, `scripts/`, `setup/`, `projects/`): what any container is
+given (the `docker run` arguments), what the helper does, the firewall and the deploy steps idle-code runs on the PC.
+- Read-only in every container, idle-code's own builds included.
+- `scripts/deploy.sh` won't put live a commit that changes them unless I approved exactly that version (or it's run by
+  hand with `IDLE_APPROVE_WALLS=1`), nor one with Docker or root flags (`--privileged`, `--cap-add`, the Docker socket,
+  `sudo`, `nft`…) anywhere else in idle-code's code.
+- A run that needs one changed writes the new version under `.walls-proposed/` (same paths). After the run it's moved
+  aside, and a bar at the top of the page shows it with the change: **Apply** commits it, approves it and deploys it (a
+  firewall change is loaded too); **Discard** drops it.
+- Left over: idle-code's other code still runs on the PC as me, so a deliberately hidden change there could reach
+  past the walls; the check catches the plain ways. And every project's deploy steps, and music-hunter's PC worker,
+  run that project's code on the PC: a project's container isn't the only place its code runs.
+
 **Prompt injection** (instructions hidden in content Claude reads), in any project:
 - Where it can come from: web pages, dependencies' code and docs, issue trackers, data a project takes in (scraped
   pages, API results, anything users of an app type in), and logs that hold any of that.
