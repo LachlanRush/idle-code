@@ -1080,9 +1080,26 @@ document.addEventListener("input", (e) => {
   grow(e.target);
 });
 
+// Middle-click (or Ctrl/⌘-click) on a tab, the brand or a chat opens it in a new browser tab, like a link would.
+function newTabHref(e) {
+  if (e.target.closest(".act, .move")) return null;
+  const tab = e.target.closest("[data-tab]"), item = e.target.closest("[data-open]"), brand = e.target.closest("#brand");
+  if (tab) return `#/${encodeURIComponent(tab.dataset.tab)}`;
+  if (brand) return board?.reports ? `#/${encodeURIComponent(board.reports)}` : null;
+  if (item) return `#/${encodeURIComponent(where().slug)}/${item.dataset.open}`;
+  return null;
+}
+// No autoscroll cursor from a middle press on one of them.
+document.addEventListener("mousedown", (e) => { if (e.button === 1 && newTabHref(e)) e.preventDefault(); });
+document.addEventListener("auxclick", (e) => {
+  const href = e.button === 1 && newTabHref(e);
+  if (href) { e.preventDefault(); window.open(href, "_blank"); }
+});
+
 document.addEventListener("click", async (e) => {
   const el = (s) => e.target.closest(s);
   const {slug} = where();
+  if ((e.ctrlKey || e.metaKey) && newTabHref(e)) { e.preventDefault(); return void window.open(newTabHref(e), "_blank"); }
   // The + menu: Add files, Report this chat. Any other click closes it.
   if (el(".plus")) { const m = $(".menu", el(".plus-wrap")), was = m.hidden; closeMenus(); m.hidden = !was; return; }
   closeMenus();
