@@ -30,6 +30,7 @@ const I = {
   doc: icon("M11 3H6.5A1.5 1.5 0 005 4.5v11A1.5 1.5 0 006.5 17h7a1.5 1.5 0 001.5-1.5V7zM11 3v4h4M7.5 10.5h5M7.5 13.5h5"),
   spark: icon("M10 3v3M10 14v3M3 10h3M14 10h3M5.5 5.5l2 2M12.5 12.5l2 2M14.5 5.5l-2 2M7.5 12.5l-2 2"),
   quote: icon("M5 7.5h4v4H6.5L5 14zM11 7.5h4v4h-2.5L11 14"),
+  sliders: icon("M3.5 6.5H5M9 6.5h7.5M3.5 13.5H11M15 13.5h1.5M7 4.5a2 2 0 110 4 2 2 0 010-4zM13 11.5a2 2 0 110 4 2 2 0 010-4z"),
   pencil: icon("M12.5 4.5l3 3M4 16l.8-3.6 8.9-8.9a1.4 1.4 0 012 0l.8.8a1.4 1.4 0 010 2l-8.9 8.9z"),
   stop: `<svg viewBox="0 0 20 20"><rect x="5.5" y="5.5" width="9" height="9" rx="1.8" fill="currentColor" stroke="none"/></svg>`,
 };
@@ -456,7 +457,8 @@ function draw() {
     + (tabs.length > 1 && i >= 0 ? `<button class="move" data-dir="-1" ${i ? "" : "disabled"} title="Higher priority">${I.left}</button>
       <button class="move" data-dir="1" ${i < tabs.length - 1 ? "" : "disabled"} title="Lower priority">${I.right}</button>` : "")
     + `<button class="move add-proj" data-add title="Add a project">${I.plus}</button>`
-    + (i >= 0 ? `<button class="move add-proj" data-remove title="Remove ${esc(slug)} from idle-code">${I.minus}</button>` : "");
+    + (i >= 0 ? `<button class="move add-proj" data-remove title="Remove ${esc(slug)} from idle-code">${I.minus}</button>` : "")
+    + (p ? `<button class="move" data-settings title="${esc(slug)} settings">${I.sliders}</button>` : "");
   // Review is per project: the open tab's points only, greyed out when it has nothing to check.
   const reviews = p ? p.review : 0;
   $("#review-btn").innerHTML = "Review" + (reviews ? ` <span class="badge">${reviews}</span>` : "");
@@ -818,6 +820,84 @@ async function removeProject() {
   } catch (e) { $(".add-error", s).textContent = errText(e); b.disabled = false; }
 }
 
+// ---------- a project's settings: its phone app ----------
+// Make phone app: one click, a standalone Android app onto https://<slug>.lachlanrush.com/, made and signed on the PC
+// (scripts/phone-app.sh) and committed as android/; then Rebuild raises its version. Edit changes the name or address
+// before the first one. The newest APK is a download here, with the Cloudflare steps (android/PUBLISHING.md).
+const S = {slug: null, d: null, edit: false, busy: false, timer: null, error: ""};
+async function openSettings(slug) {
+  Object.assign(S, {slug, d: null, edit: false, busy: false, error: ""});
+  $("#settings-what").textContent = slug;
+  $("#settings").hidden = false;
+  $("#phone-app").innerHTML = `<div class="thinking">${GLASS}Loading…</div>`;
+  await loadPhone();
+}
+function closeSettings() { $("#settings").hidden = true; clearTimeout(S.timer); S.slug = null; }
+async function loadPhone() {
+  clearTimeout(S.timer);
+  const slug = S.slug;
+  if (!slug) return;
+  try { S.d = await api(`/api/projects/${encodeURIComponent(slug)}/phone-app`); }
+  catch (e) { S.error = errText(e); }
+  if (S.slug !== slug) return;
+  renderPhone();
+  if (S.d?.job) S.timer = setTimeout(loadPhone, 2000);   // being built: watch it
+}
+function renderPhone() {
+  const d = S.d, box = $("#phone-app");
+  if (!d) { box.innerHTML = `<div class="add-status bad">${esc(S.error)}</div>`; return; }
+  const made = d.state === "made", word = made ? "Rebuild phone app" : "Make phone app";
+  const at = (t) => new Date(t * 1000).toLocaleString("en-AU", {day: "numeric", month: "short", hour: "numeric", minute: "2-digit"});
+  let html = "";
+  if (d.state === "other") {
+    box.innerHTML = `<div class="add-status">This project's <code>android/</code> is an Android app of its own, so there's no phone app to make here.</div>`;
+    return;
+  }
+  if (made) {
+    html += `<div class="phone-what"><b>${esc(d.name)}</b>${d.version_name ? ` · version ${esc(d.version_name)} (${esc(d.version_code)})` : ""}
+      <div class="meta">${esc(d.url)}${d.package ? ` · ${esc(d.package)}` : ""}</div></div>`;
+  } else if (S.edit) {
+    html += `<form class="add-form phone-edit" autocomplete="off">
+      <div class="field"><label>Name</label><input type="text" name="name" value="${esc(S.name ?? d.name)}" spellcheck="false"></div>
+      <div class="field"><label>Address</label><input type="text" name="url" value="${esc(S.url ?? d.url)}" spellcheck="false" autocapitalize="off" inputmode="url"></div></form>`;
+  } else {
+    html += `<div class="phone-what"><b>${esc(S.name ?? d.name)}</b> <button class="link" data-phone-edit>Edit</button>
+      <div class="meta">${esc(S.url ?? d.url)} · icon: ${d.icon ? esc(d.icon) : "the name's first letter"}</div></div>`;
+  }
+  if (!d.ready) html += `<div class="add-status">Waiting for its commands (<code>scripts/phone-app.sh</code>) to be applied in the bar at the top of the page.</div>`;
+  if (d.job) html += `<div class="add-status"><span class="thinking">${GLASS}${esc(d.job.step)}…</span></div>`;
+  else if (d.last && !d.last.ok && (d.last.error || d.last.output)) {
+    html += `<div class="phone-error"><b>${d.last.action === "rebuild" ? "Rebuild" : "Making it"} failed</b> (${at(d.last.at)})${d.last.error ? ": " + esc(d.last.error) : ""}
+      ${d.last.output ? `<pre>${esc(d.last.output)}</pre>` : ""}</div>`;
+  }
+  html += `<div class="add-bar"><span class="add-error">${esc(S.error)}</span>
+    <button type="button" class="btn primary" data-phone-go ${!d.ready || d.job || S.busy ? "disabled" : ""}>${word}</button></div>`;
+  if (d.apk) {
+    html += `<a class="btn ghost phone-apk" href="/phone-app/${encodeURIComponent(S.slug)}/${encodeURIComponent(d.apk)}" download>${I.file}Download ${esc(d.apk)}</a>
+      ${d.last?.ok && d.last.apk === d.apk ? `<div class="meta">Built ${at(d.last.at)}</div>` : ""}`;
+  }
+  if (made || d.apk) {
+    html += `<div class="add-status phone-key">Its signing key is in <code>${esc(d.keys)}</code> on the PC. Back it up: without it, no update can be installed over this app.</div>`;
+  }
+  if (d.publishing) html += `<div class="phone-publishing prose">${blocks(d.publishing, true)}</div>`;
+  box.innerHTML = html;
+}
+async function phoneGo() {
+  const body = {};
+  if (S.edit) {
+    const f = $(".phone-edit");
+    S.name = $("[name=name]", f).value.trim(); S.url = $("[name=url]", f).value.trim();
+  }
+  if (S.name != null && S.name !== S.d.name) body.name = S.name;
+  if (S.url != null && S.url !== S.d.url) body.url = S.url;
+  S.busy = true; S.error = ""; renderPhone();
+  try { S.d = await post(`/api/projects/${encodeURIComponent(S.slug)}/phone-app`, body); S.edit = false; }
+  catch (e) { S.error = errText(e); }
+  S.busy = false;
+  renderPhone();
+  if (S.d?.job) S.timer = setTimeout(loadPhone, 2000);
+}
+
 // ---------- ＋: add a project ----------
 // One box: a name means a new project, a GitHub link an existing repo (found on this PC, or downloaded). The form
 // grows to fit. Where and Work on are type-ahead boxes like a terminal (grey = the only match, Tab takes it; Tab with
@@ -1143,6 +1223,10 @@ document.addEventListener("click", async (e) => {
   if (el("[data-login]")) return openLogin();
   if (el("[data-login-close]") || e.target.id === "login") return closeLogin();
   if (el("[data-login-start]")) return startLogin();
+  if (el("[data-settings]")) return openSettings(slug);
+  if (el("[data-settings-close]") || e.target.id === "settings") return closeSettings();
+  if (el("[data-phone-edit]")) { S.edit = true; renderPhone(); return $(".phone-edit input")?.focus(); }
+  if (el("[data-phone-go]")) return phoneGo();
   if (el("[data-add]")) return openAdd();
   if (el("[data-remove]")) return openRemove(slug);
   if (el("[data-remove-cancel]") || e.target.id === "remove") return closeRemove();
@@ -1217,7 +1301,7 @@ document.addEventListener("click", async (e) => {
   if (pt && el(".no")) { const f = $("form", pt); f.hidden = false; $("input", f).focus(); return; }
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") { closeMenus(); closeReport(); closeDoc(); closeAdd(); closeRemove(); if (!$("#login").hidden) closeLogin(); if (editing) cancelEdit(); }
+  if (e.key === "Escape") { closeMenus(); closeReport(); closeDoc(); closeAdd(); closeRemove(); closeSettings(); if (!$("#login").hidden) closeLogin(); if (editing) cancelEdit(); }
   // The edit box: Enter saves, Shift+Enter is a new line (on a phone Enter is too).
   if (enterSends(e) && e.target.closest?.(".edit-box")) { e.preventDefault(); saveEdit(); }
   // The report box too: Enter sends, Shift+Enter is a new line.
@@ -1236,6 +1320,7 @@ document.addEventListener("submit", async (e) => {
   if (e.target.closest("#report")) return sendReport();
   if (e.target.closest("#add")) return submitAdd();
   if (e.target.closest("#login")) return sendCode();
+  if (e.target.closest("#settings")) return phoneGo();
   const pt = e.target.closest(".point");
   if (!pt) return;
   const text = $("input", e.target).value.trim();

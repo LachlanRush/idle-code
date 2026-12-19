@@ -237,6 +237,27 @@ tokens, Claude's cost estimate, duration, outcome.
 | Secret paths (never readable) | `.env`, `secrets/`, `data/.env` |
 | Priority | order of tabs (idle-code itself always first) |
 
+**Phone app** (the sliders next to the tabs open the open project's settings; this is their only section so far): a
+standalone Android app for the project, a full-screen window onto its site that signs in with my phone's certificate,
+made with `~/Projects/secure-webapp`. One click, no form: **Make phone app** uses the project's name ("student-assist"
+→ "Student Assist", which gives the package id au.lachlan.studentassist), `https://<slug>.lachlanrush.com/` and its
+favicon (svg before png, if the repo has one; otherwise the name's first letter). **Edit** changes the name or address
+first. When `android/app.properties` is there the button is **Rebuild phone app**: versionCode + 1, versionName's last
+number + 1 (1.0 → 1.1). A project whose `android/` is some other Android app (music-hunter) gets neither.
+- It runs on this PC, never in a container: `scripts/phone-app.sh` (a wall, §11). It never runs the project's own code
+  (its builds can change `android/`, and every signing key is in reach): each time it makes the app afresh from the
+  template in a scratch folder with `new-app.sh` (which creates the package's key once, in
+  `~/.config/secure-webapp/keys/`), sets the version, builds it there with the template's `build.sh`, and copies the
+  signed APK into idle-code's data (`phone-apps/<slug>/`, the newest 3 kept). So a rebuild is the template as it is now
+  with the project's name, address, version and favicon; other changes to `android/` don't reach the app.
+- The first time, the app's source as made (no `keystore.properties`, nothing its `.gitignore` keeps out, never in the
+  folder a container sees) becomes `android/` and is committed on dev and pushed; a rebuild commits the raised version
+  in `android/app.properties`. Nothing named keystore.properties, a key, an APK or `dist/` / `build/` is committed.
+  It waits for a build that's running (it commits to the project), and a restart waits for it.
+- Then the section shows the newest APK as a download (served by idle-code), the key's folder with a reminder to back
+  it up, and `android/PUBLISHING.md` as it is: the Cloudflare steps I do by hand (idle-code has no Cloudflare key). A
+  failure shows there with the script's output.
+
 **Adding a project** (＋ next to the tabs, §12) writes these settings itself, appended to config.toml, and the tab
 appears without a restart. It never adds deploy, check, release or a feedback box: those I add by hand. What it sets:
 - the repository path: `<folder>/<path>/<name>` for a new one or a clone, where folder is one of `[server] folders`
@@ -351,6 +372,8 @@ project.
   `projects/<its slug>/`. Apply commits it to idle-code, deploys idle-code, then deploys the project again with it.
   If the project's deploy failed while a proposal is waiting, the thread waits for Apply instead of retrying.
 - Proposals with links in them are dropped, so one can't carry in a file from this PC.
+- Not per project: `scripts/phone-app.sh` makes and builds a project's phone app (§10) on this PC, from the template
+  only, with the signing keys there; idle-code commits what it made.
 - Left over: idle-code's other code still runs on the PC as me, so a deliberately hidden change there could reach
   past the walls; the check catches the plain ways. A project's own code no longer runs on the PC: what runs there is
   idle-code's commands; the project's builds, deploy builds and services run in its container. What a service shows
@@ -395,7 +418,7 @@ the right. The address says what's open (`#/project/id`), so the phone's back bu
 
 - Top bar: the brand, which opens idle-code itself (with its dot, highlighted while open), a tab per other project, in my
   priority order (‹ › moves the current one), ＋
-  (add a project), − (remove the open tab's project), and Review for the open tab's project (greyed out when it has nothing to check). No usage line, no keyboard hints, no header
+  (add a project), − (remove the open tab's project), the sliders (the open project's settings, §10), and Review for the open tab's project (greyed out when it has nothing to check). No usage line, no keyboard hints, no header
   over the chat. No numbers on tabs; each has one dot: blue if a ticket has something I haven't read, else glowing
   orange if one is being checked, answered or built, else white if Open isn't empty.
 - **− Remove a project**: after a confirm, the open tab's project goes from the page and from config.toml, and nothing

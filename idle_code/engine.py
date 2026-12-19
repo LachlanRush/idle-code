@@ -13,7 +13,7 @@ import threading
 import time
 from pathlib import Path
 
-from . import budget, claude, db, gitops, helper, login, projects_admin, tools, walls
+from . import budget, claude, db, gitops, helper, login, phone_app, projects_admin, tools, walls
 from . import config as configmod
 from .config import DATA_DIR, REPO, Config, Project
 
@@ -116,6 +116,7 @@ class Engine:
         self.stopped: set[str] = set()        # containers of runs I've stopped (Stop, an edit), until they've ended
         self.run_lock = threading.Lock()      # for running and stopped
         self.edits: dict[int, int] = {}       # thread id → how many times a message in it was edited (this process)
+        self.phone_jobs: dict[str, dict] = {}  # project → its phone app being made or rebuilt: {step, at}
         self.edit_lock = threading.Lock()     # an edit and the end of a Plan answer don't overlap
         self.chatting: dict[int, str] = {}    # thread id → what's being done for it: sorting, a check, a Plan answer
         self.chat_lock = threading.Lock()     # for chatting
@@ -267,7 +268,7 @@ class Engine:
             for w in (self.chat_wake, self.build_wake, self.feedback_wake):
                 w.set()
             self.status["build"] = "restarting onto a new version when the current run finishes"
-            while self.busy or self.chatting or self.lock.locked() or self.renewal.active():
+            while self.busy or self.chatting or self.lock.locked() or self.renewal.active() or self.phone_jobs:
                 time.sleep(1)
             RESTART_FLAG.unlink(missing_ok=True)
             log.info("restarting onto the new version")
@@ -1200,6 +1201,44 @@ class Engine:
             self.cfg.projects = {k: v for k, v in self.cfg.projects.items() if k != slug}   # a new dict, as in add
         log.info("removed project %s from the page", slug)
         return {"ok": True}
+
+    def phone_app_status(self, slug: str) -> dict:
+        return phone_app.status(self.project(slug), self.phone_jobs.get(slug))
+
+    def phone_app(self, slug: str, name: str | None = None, url: str | None = None) -> dict:
+        """Make phone app / Rebuild phone app in the project's settings: in the background, on this PC (scripts/
+        phone-app.sh). Not during a build's git work (it commits to the project), and a restart waits for it."""
+        p = self.project(slug)
+        if name is not None:
+            phone_app.check_name(name)
+        if url is not None:
+            phone_app.check_url(url)
+        with self.state_lock:
+            if self.stopping or RESTART_FLAG.exists():
+                raise phone_app.Refused("idle-code is restarting onto a new version: try again in a minute")
+            if slug in self.phone_jobs:
+                raise phone_app.Refused("It's already being built")
+            self.phone_jobs[slug] = {"step": "Waiting for the build that's running to finish", "at": time.time()}
+
+        def step(text: str) -> None:
+            self.phone_jobs[slug] = {**self.phone_jobs.get(slug, {}), "step": text}
+
+        def go() -> None:
+            try:
+                with self.lock:
+                    step("Starting")
+                    res = phone_app.go(p, name, url, step)
+                log.info("%s phone app: %s", slug, "built " + res.get("apk", "") if res["ok"] else res["error"])
+            except Exception as e:
+                log.exception("%s phone app failed", slug)
+                phone_app.save_last(slug, {"ok": False, "at": time.time(), "error": f"idle-code hit an error: {e}"})
+            finally:
+                self.phone_jobs.pop(slug, None)
+
+        if not self.lock.locked():
+            step("Starting")
+        threading.Thread(target=go, daemon=True, name=f"phone-app-{slug}").start()
+        return self.phone_app_status(slug)
 
     def add_back_project(self, slug: str) -> dict:
         """＋ on a project removed earlier: back as it was, with its settings, tab position and chats."""

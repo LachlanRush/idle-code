@@ -11,7 +11,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from . import budget, db, projects_admin, tools
+from . import budget, db, phone_app, projects_admin, tools
 from .engine import VERSION, Engine, attachments_dir, editable, upcoming_stage
 
 STATIC = Path(__file__).parent / "static"
@@ -46,6 +46,12 @@ class Place(BaseModel):
 
 class Code(BaseModel):
     code: str
+
+
+class PhoneApp(BaseModel):
+    """Make phone app: the name and address, if Edit changed them (else the project's)."""
+    name: str | None = None
+    url: str | None = None
 
 
 class NewProject(BaseModel):
@@ -191,6 +197,28 @@ def create_app(engine: Engine) -> FastAPI:
             return engine.remove_project(slug)
         except projects_admin.Refused as e:
             raise HTTPException(400, str(e))
+
+    # --- a project's settings: its phone app (scripts/phone-app.sh, run on this PC) ---
+    @app.get("/api/projects/{slug}/phone-app")
+    def phone_app_status(slug: str):
+        check_project(slug)
+        return engine.phone_app_status(slug)
+
+    @app.post("/api/projects/{slug}/phone-app")
+    def phone_app_go(slug: str, body: PhoneApp | None = None):
+        check_project(slug)
+        try:
+            return engine.phone_app(slug, *((body.name, body.url) if body else (None, None)))
+        except phone_app.Refused as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/phone-app/{slug}/{name}")
+    def phone_app_apk(slug: str, name: str):
+        check_project(slug)
+        f = phone_app.apk_dir(slug) / Path(name).name
+        if not name.endswith(".apk") or not f.is_file():
+            raise HTTPException(404)
+        return FileResponse(f, media_type="application/vnd.android.package-archive", filename=f.name)
 
     @app.post("/api/projects/{slug}/add-back")
     def add_back_project(slug: str):
