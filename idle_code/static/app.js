@@ -391,6 +391,19 @@ function quoteDoc() {
 }
 
 // ---------- the page ----------
+// Two meters in the top bar (#96): how full the 5-hour window is, and how much of today's share of the week is left,
+// today's share stretched to 100 %. The exact figures are in their tooltips.
+function usageMeters(u) {
+  if (!u?.reading) return "";
+  const p = (x) => `${Math.round(Math.min(1, Math.max(0, x)) * 100)}%`;
+  const meter = (cls, label, value, title) => `<span class="meter ${cls}" title="${esc(title)}"><span class="m-label">${label}</span>`
+    + `<span class="m-bar"><i style="width:${p(value)}"></i></span><span class="m-num">${p(value)}</span></span>`;
+  const r = u.reading, resets = r.five_resets && r.five_resets * 1000 > Date.now() ? ` · resets ${whenText(r.five_resets)}` : "";
+  const of = (x) => `${(x * 100).toFixed(1)} %`;
+  return meter(u.five_hour >= 0.8 ? "high" : "", "5h", u.five_hour, `5-hour window: ${p(u.five_hour)} used${resets}`)
+    + meter(u.today_left <= 0.2 ? "high" : "", "Today", u.today_left,
+      `Today: ${p(u.today_left)} left · ${of(u.used_today)} of the week used, of ${of(u.allowance)} for today`);
+}
 let version = null;
 const drafting = () => [...document.querySelectorAll("textarea, input[type=text]")].some((t) => t.value.trim())
   || [...document.querySelectorAll("input[type=file]")].some((f) => f.files.length);
@@ -400,7 +413,7 @@ async function loadBoard() {
   try { b = await api("/api/board"); } catch (e) { $("#usage").textContent = "Can't reach idle-code: " + e.message; return; }
   if (n <= staleUpTo) return;                // asked for before Stop or an edit, which are already on screen
   board = b;
-  $("#usage").textContent = "";
+  $("#usage").innerHTML = usageMeters(board.usage);
   // idle-code restarted onto a new version: load it, unless I'm in the middle of writing something.
   if (version && board.version !== version && !drafting()) {
     location.reload();

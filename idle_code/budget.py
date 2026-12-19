@@ -199,6 +199,10 @@ def status(cfg: Config) -> dict:
     if not r:
         return {"reading": None}
     base = db.first_reading_since(day_start(cfg))
-    return {"reading": r, "used_today": used_today(r, base), "allowance": today_allowance(cfg, r, base),
+    used, allowed = used_today(r, base), today_allowance(cfg, r, base)
+    return {"reading": r, "used_today": used, "allowance": allowed,
             "daily_share": cfg.daily_share,
+            # the top bar's two meters: the 5-hour window now, and how much of today's share is left (today's share
+            # stretched to 100 %)
+            "five_hour": five_hour(r), "today_left": max(0.0, 1 - used / allowed) if allowed > 0 else 0.0,
             "night": in_night(cfg), "night_start": cfg.night_start}

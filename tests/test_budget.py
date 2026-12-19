@@ -159,3 +159,16 @@ def test_night_build_whose_reset_falls_in_the_daytime_waits_for_the_night():
 def test_plain_reasons():
     assert budget.plain("today's share used (31.0% of the week, of 27.9%)") == "today's share of the week is used up"
     assert budget.plain("5-hour window at 85% (limit 72%)") == "the 5-hour window is at 85%"
+
+
+def test_status_gives_the_top_bars_meters(monkeypatch):
+    # #96: the 5-hour window now (0 once it has reset) and how much of today's share is left, the share taken as 100 %
+    now = budget.time.time()
+    monkeypatch.setattr(budget, "today_allowance", lambda cfg, reading, base: 0.10)
+    monkeypatch.setattr(budget.db, "first_reading_since", lambda t: r(0.0, 0.20))
+    monkeypatch.setattr(budget.db, "last_reading", lambda: dict(r(0.4, 0.23), five_resets=now + 600))
+    s = budget.status(CFG)
+    assert s["five_hour"] == 0.4 and abs(s["today_left"] - 0.7) < 1e-9
+    monkeypatch.setattr(budget.db, "last_reading", lambda: dict(r(0.4, 0.35), five_resets=now - 600))
+    s = budget.status(CFG)
+    assert s["five_hour"] == 0 and s["today_left"] == 0
