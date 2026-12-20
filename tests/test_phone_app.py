@@ -97,7 +97,7 @@ def test_make_rebuild_and_a_second_project(tmp_path, fake):
     s = phone_app.status(p)
     assert (s["state"], s["apk"], s["package"], s["version_code"], s["version_name"]) == (
         "made", "au.lachlan.scratchthing-1.0.apk", "au.lachlan.scratchthing", "1", "1.0")
-    assert "Add https://scratch-thing.lachlanrush.com/ to Cloudflare" in s["publishing"]
+    assert s["service_url"] == ""
 
     r = phone_app.go(p, None, None)
     assert r["ok"], r

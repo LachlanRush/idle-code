@@ -386,8 +386,11 @@ span.spark > svg { display: block; width: 100%; height: 100%; margin: 0; vertica
 .phone-apk { align-self: flex-start; max-width: 100%; overflow-wrap: anywhere; }
 .phone-apk svg { width: 14px; height: 14px; flex: none; }
 .phone-key code, .phone-app .add-status code { font-size: 12.5px; }
-.phone-publishing { border-top: 1px solid var(--line); padding-top: 12px; font-size: 14px; overflow-wrap: anywhere; }
-.phone-publishing pre { overflow-x: auto; font-size: 12px; }
+.phone-howto { border-top: 1px solid var(--line); padding-top: 12px; font-size: 14px; overflow-wrap: anywhere; }
+.phone-howto summary { cursor: pointer; font-weight: 600; }
+.phone-howto ol { margin: 10px 0 0; padding-left: 20px; display: grid; gap: 10px; }
+.phone-howto ul { margin: 6px 0 0; padding-left: 18px; display: grid; gap: 4px; }
+.phone-howto code { font-size: 12.5px; }
 
 /* ＋ next to the tabs, and its sheet: one box, then the rest of the form once it knows new or existing */
 .add-proj { margin-left: 2px; border: 1px dashed var(--line-2); }

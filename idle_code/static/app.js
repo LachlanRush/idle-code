@@ -822,8 +822,9 @@ async function removeProject() {
 
 // ---------- a project's settings: its phone app ----------
 // Make phone app: one click, a standalone Android app onto https://<slug>.lachlanrush.com/, made and signed on the PC
-// (scripts/phone-app.sh) and committed as android/; then Rebuild raises its version. Edit changes the name or address
-// before the first one. The newest APK is a download here, with the Cloudflare steps (android/PUBLISHING.md).
+// (scripts/phone-app.sh) and committed as android/. Edit changes the name or address before it's made. Once made: the
+// newest APK as a download, and "How to put it online" (folded): the Cloudflare steps for its address. No Rebuild here:
+// the site updates on its own, and the wrapper only changes when the template does (POST .../phone-app rebuilds).
 const S = {slug: null, d: null, edit: false, busy: false, timer: null, error: ""};
 async function openSettings(slug) {
   Object.assign(S, {slug, d: null, edit: false, busy: false, error: ""});
@@ -846,7 +847,7 @@ async function loadPhone() {
 function renderPhone() {
   const d = S.d, box = $("#phone-app");
   if (!d) { box.innerHTML = `<div class="add-status bad">${esc(S.error)}</div>`; return; }
-  const made = d.state === "made", word = made ? "Rebuild phone app" : "Make phone app";
+  const made = d.state === "made", word = "Make phone app";
   const at = (t) => new Date(t * 1000).toLocaleString("en-AU", {day: "numeric", month: "short", hour: "numeric", minute: "2-digit"});
   let html = "";
   if (d.state === "other") {
@@ -870,8 +871,8 @@ function renderPhone() {
     html += `<div class="phone-error"><b>${d.last.action === "rebuild" ? "Rebuild" : "Making it"} failed</b> (${at(d.last.at)})${d.last.error ? ": " + esc(d.last.error) : ""}
       ${d.last.output ? `<pre>${esc(d.last.output)}</pre>` : ""}</div>`;
   }
-  html += `<div class="add-bar"><span class="add-error">${esc(S.error)}</span>
-    <button type="button" class="btn primary" data-phone-go ${!d.ready || d.job || S.busy ? "disabled" : ""}>${word}</button></div>`;
+  if (!made || d.job || S.error) html += `<div class="add-bar"><span class="add-error">${esc(S.error)}</span>
+    ${made ? "" : `<button type="button" class="btn primary" data-phone-go ${!d.ready || d.job || S.busy ? "disabled" : ""}>${word}</button>`}</div>`;
   if (d.apk) {
     html += `<a class="btn ghost phone-apk" href="/phone-app/${encodeURIComponent(S.slug)}/${encodeURIComponent(d.apk)}" download>${I.file}Download ${esc(d.apk)}</a>
       ${d.last?.ok && d.last.apk === d.apk ? `<div class="meta">Built ${at(d.last.at)}</div>` : ""}`;
@@ -879,8 +880,24 @@ function renderPhone() {
   if (made || d.apk) {
     html += `<div class="add-status phone-key">Its signing key is in <code>${esc(d.keys)}</code> on the PC. Back it up: without it, no update can be installed over this app.</div>`;
   }
-  if (d.publishing) html += `<div class="phone-publishing prose">${blocks(d.publishing, true)}</div>`;
+  if (made) html += phoneHowTo(d);
   box.innerHTML = html;
+}
+// The Cloudflare steps for a made app's address, folded away: publish it, then make it certificate-only.
+function phoneHowTo(d) {
+  let host = "";
+  try { host = new URL(d.url).host; } catch { host = d.url; }
+  const sub = host.split(".")[0];
+  const service = d.service_url || "http://100.68.159.86:<the app's port>";
+  return `<details class="phone-howto"><summary>How to put it online</summary><ol>
+    <li><b>Publish it:</b> go to one.dash.cloudflare.com → Networks → Tunnels → home → Routes → Add route → Published application.
+      <ul><li>Subdomain: <code>${esc(sub)}</code></li><li>Domain: <code>lachlanrush.com</code></li><li>Path: leave empty</li>
+      <li>Service URL: <code>${esc(service)}</code></li><li>Check that the full hostname reads <code>${esc(host)}</code>, then save.</li></ul></li>
+    <li><b>Make it certificate-only:</b> in dash.cloudflare.com → lachlanrush.com, make all three changes. With only some of them made, the site is locked rather than exposed.
+      <ul><li>Workers Routes → Add route: <code>${esc(host)}/*</code>, Worker None.</li>
+      <li>SSL/TLS → Client Certificates → Hosts → Edit: add <code>${esc(host)}</code>.</li>
+      <li>Security → WAF → Custom rules → "Require phone certificate (cert-only apps + auth)" → Edit expression: add <code>"${esc(host)}"</code> inside the <code>{ … }</code> list, then save.</li></ul></li>
+  </ol></details>`;
 }
 async function phoneGo() {
   const body = {};

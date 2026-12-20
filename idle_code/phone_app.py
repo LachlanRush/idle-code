@@ -138,7 +138,8 @@ def save_last(slug: str, d: dict) -> None:
 
 
 def status(p: Project, job: dict | None = None) -> dict:
-    """For the settings sheet: what the button does, what was made, the newest APK and PUBLISHING.md."""
+    """For the settings sheet: what the button does, what was made, the newest APK, and where the site's tunnel route
+    should point (the project's preview address, when it has one; the page fills in the Cloudflare steps)."""
     android = p.path / "android"
     props = android / "app.properties"
     if props.is_file():
@@ -150,12 +151,10 @@ def status(p: Project, job: dict | None = None) -> dict:
     newest = apks(p.slug)
     out = {"state": state, "ready": SCRIPT.is_file(), "job": job, "last": last(p.slug), "keys": KEYS,
            "name": pretty(p.slug), "url": default_url(p.slug), "icon": favicon(p) if state == "none" else None,
-           "apk": newest[0].name if newest else None, "publishing": None, "version_code": "", "version_name": ""}
+           "apk": newest[0].name if newest else None, "service_url": p.preview.rstrip("/"),
+           "version_code": "", "version_name": ""}
     if state == "made":
         out |= app_info(props.read_text(errors="replace"))
-        pub = android / "PUBLISHING.md"
-        if pub.is_file() and not pub.is_symlink():
-            out["publishing"] = pub.read_text(errors="replace")[:20000]
     out["package"] = package_of(out["apk"]) if out["apk"] else None
     return out
 
