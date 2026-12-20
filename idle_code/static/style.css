@@ -81,7 +81,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .m-bar { width: 56px; height: 5px; border-radius: 3px; background: var(--line-2); overflow: hidden; }
 .m-bar i { display: block; height: 100%; border-radius: 3px; background: var(--brand); }
 .meter.high .m-bar i { background: #e8955a; }
-.m-num { min-width: 3ch; text-align: right; color: var(--text-2); }
+.m-num { width: 4.5ch; text-align: left; color: var(--text-2); }   /* fixed and left-aligned (#117): the bars stay put and line up */
 
 .layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 290px minmax(0, 1fr); }
 .side { display: flex; flex-direction: column; min-height: 0; background: var(--side); }
