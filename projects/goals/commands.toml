@@ -1,0 +1,16 @@
+# Every command idle-code runs for goals: its deploy, the check after it, and what the helper may do with its service.
+# A wall, like the rest of projects/: changed only with Apply on the page.
+#
+# goals runs on this PC as me (its own unit: setup/goals.service in goals, port 8790), from ~/Projects/goals, not in a
+# container. It keeps the code it started with but reads its page templates from disk, so without a restart new pages
+# run on old code (idle-code #129). Restarting it starts code a build wrote, here on this PC: agreed in #129, an
+# exception to SPEC.md §11.
+
+services = ["goals"]        # the helper: its journal (any of idle-code's runs) and restart (builds)
+
+deploy = [
+  { run = "env -u UV_PROJECT_ENVIRONMENT uv sync -q --frozen", when = ["pyproject.toml", "uv.lock"] },   # new packages, into the .venv it runs from
+  { run = "systemctl --user restart goals" },
+]
+# Its pages load; if not, its log goes to Claude with the failure.
+check = "curl -sS --fail-early -f -m 20 --retry 8 --retry-delay 1 --retry-all-errors http://127.0.0.1:8790/ http://127.0.0.1:8790/week http://127.0.0.1:8790/goals >/dev/null || { journalctl --user -u goals -n 40 --no-pager; exit 1; }"
