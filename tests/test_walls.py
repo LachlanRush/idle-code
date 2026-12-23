@@ -251,6 +251,31 @@ def test_a_project_proposes_its_commands_and_apply_deploys_it_again(setup, monke
     assert "deployed again" in db.messages(tid)[-1]["text"]
 
 
+def test_a_projects_first_commands_deploy_it_on_apply(setup, monkeypatch):
+    """Proposed from idle-code: what the project had committed goes out at once. Later changes wait for its next build."""
+    e, cfg, ic, other, script, given = setup
+    deploys = []
+    monkeypatch.setattr(engine.gitops, "deploy", lambda p, sha: (deploys.append(p.slug) or True, ""))
+    tid = e.new_ticket("ic", "restart other after its builds")
+
+    def propose(text):
+        d = engine.WALLS_DIR / str(tid) / "projects" / "other"
+        d.mkdir(parents=True)
+        (d / "commands.toml").write_text(text)
+        deploys.clear()
+        e.apply_walls(tid)
+
+    propose('deploy = [{ run = "restart" }]\n')
+    assert deploys == ["ic", "other"] and "other is deployed with them" in db.messages(tid)[-1]["text"]
+    propose('deploy = [{ run = "restart it" }]\n')
+    assert deploys == ["ic"]
+
+    sh(ic, "git", "rm", "-q", "projects/other/commands.toml"); sh(ic, "git", "commit", "-qm", "none again")
+    (other / "app.txt").write_text("half done\n")
+    propose('deploy = [{ run = "restart" }]\n')
+    assert deploys == ["ic"] and "uncommitted changes" in db.messages(tid)[-1]["text"]
+
+
 def test_a_project_may_propose_only_its_own_commands(setup):
     e, cfg, ic, other, script, given = setup
     tid = e.new_ticket("other", "x")

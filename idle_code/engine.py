@@ -920,6 +920,8 @@ class Engine:
                 db.add_message(thread_id, "idle", "Not applied: these aren't files it may propose: " + ", ".join(bad))
                 shutil.rmtree(src, ignore_errors=True)
                 return
+            first = [s for s in self.cfg.projects if s != self.cfg.reports and f"projects/{s}/commands.toml" in files
+                     and not (p.path / "projects" / s / "commands.toml").exists()]      # their first commands
             for f in files:
                 (p.path / f).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src / f, p.path / f)
@@ -939,13 +941,18 @@ class Engine:
             notes.append(f"Applied as {sha}; it goes live when idle-code is idle." if ok
                          else f"Applied as {sha}, but deploying it failed:\n{out[-1500:]}")
             shutil.rmtree(src, ignore_errors=True)
-            if ok and slug != self.cfg.reports and slug in self.cfg.projects and db.commits(
-                    "thread_id = ? AND project = ?", (thread_id, slug)):
-                q = configmod.load().projects.get(slug) or self.cfg.projects[slug]   # with the commands just applied
+            again = [slug] if slug != self.cfg.reports and slug in self.cfg.projects and db.commits(
+                "thread_id = ? AND project = ?", (thread_id, slug)) else []
+            # Its first commands: what it had committed before was never deployed, so that goes out now.
+            for s in (again or first) if ok else []:
+                q = configmod.load().projects.get(s) or self.cfg.projects[s]   # with the commands just applied
+                if s not in again and gitops.has_changes(q):
+                    notes.append(f"{s} has uncommitted changes, so it's deployed with its next build.")
+                    continue
                 head = gitops.head(q)
                 dok, dout = gitops.deploy(q, head)
-                notes.append(f"{slug} is deployed again with them ({head})." if dok
-                             else f"Deploying {slug} with them failed:\n{dout[-1500:]}")
+                notes.append(f"{s} is deployed {'again ' if s in again else ''}with them ({head})." if dok
+                             else f"Deploying {s} with them failed:\n{dout[-1500:]}")
             db.add_message(thread_id, "idle", " ".join(notes))
 
     def discard_walls(self, thread_id: int) -> None:

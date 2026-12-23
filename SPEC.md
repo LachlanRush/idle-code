@@ -371,12 +371,18 @@ project.
   project's own change is committed and deployed as usual) and shown in the same bar, limited to
   `projects/<its slug>/`. Apply commits it to idle-code, deploys idle-code, then deploys the project again with it.
   If the project's deploy failed while a proposal is waiting, the thread waits for Apply instead of retrying.
+  A project's first commands, proposed from idle-code, deploy it on Apply too: what it had was never deployed.
+- **goals is an exception** (decided 2026-12-23, #129): it runs on the PC as me, not in a container, and its deploy
+  restarts it there (and installs new packages when they change), so code its builds write starts on the PC without
+  review. Before, it was never restarted, and new pages on old code gave an internal server error. The check
+  afterwards loads its pages; if one fails, the ticket goes back to Claude with goals' log.
 - Proposals with links in them are dropped, so one can't carry in a file from this PC.
 - Not per project: `scripts/phone-app.sh` makes and builds a project's phone app (§10) on this PC, from the template
   only, with the signing keys there; idle-code commits what it made.
 - Left over: idle-code's other code still runs on the PC as me, so a deliberately hidden change there could reach
-  past the walls; the check catches the plain ways. A project's own code no longer runs on the PC: what runs there is
-  idle-code's commands; the project's builds, deploy builds and services run in its container. What a service shows
+  past the walls; the check catches the plain ways. Apart from goals (above), a project's own code no longer runs on
+  the PC: what runs there is idle-code's commands; the project's builds, deploy builds and services run in its
+  container. What a service shows
   (music-hunter's worker: its Pi token, PIA login, YouTube cookies) is open to the project's code, as its "for
   Claude" secrets are.
 
