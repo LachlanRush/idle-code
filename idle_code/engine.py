@@ -551,7 +551,7 @@ class Engine:
         db.update_thread(t["id"], title=(d.get("title") or "")[:60] or "Untitled", size=d.get("size"),
                          ask=(d.get("ask") or "").strip()[:200] or None, mode=mode,
                          related=json.dumps(related[:RELATED_THREADS]) if related else None,
-                         state="discussing" if mode == "ask" else "queued")
+                         **({"state": "discussing", "now": 0} if mode == "ask" else {"state": "queued"}))
         self.chat_wake.set()
         self.build_wake.set()
 

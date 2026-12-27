@@ -255,6 +255,25 @@ def test_enter_waits_for_tonight_and_ctrl_enter_runs_now(setup, monkeypatch):
     assert db.thread(tid)["state"] == "done" and [i["id"] for i in e.review_items()] == [tid]   # closed itself
 
 
+def test_new_ticket_sent_with_build_now(setup, monkeypatch):
+    """Holding send on a new ticket: built straight after sorting, day or night. A question is still a Plan chat, and
+    the 'now' doesn't stay on it."""
+    e, repo, origin, script = setup
+    monkeypatch.setattr(budget, "in_night", lambda *a: False)
+    tid = e.new_ticket("demo", "make it blue", now=True)
+    script.append({"kind": "triage", "data": {"kind": "build", "title": "Blue"}})
+    e.chat_step()
+    assert (db.thread(tid)["state"], db.thread(tid)["now"]) == ("queued", 1)
+    script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
+                   "data": {"reply": "Blue now.", "finished": True, "review_point": None}})
+    assert e.build_step() and db.thread(tid)["state"] == "done"
+
+    q = e.new_ticket("demo", "why is it blue?", now=True)
+    script.append({"kind": "triage", "data": {"kind": "ask", "title": "Why blue"}})
+    e.chat_step()
+    assert (db.thread(q)["state"], db.thread(q)["mode"], db.thread(q)["now"]) == ("discussing", "ask", 0)
+
+
 def test_ask_mode_answers_straight_away_then_build_sends_it(setup, monkeypatch):
     e, repo, origin, script = setup
     monkeypatch.setattr(budget, "in_night", lambda *a: False)

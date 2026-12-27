@@ -68,7 +68,8 @@ Open, Build button → Queued
     project read-only. For questions, research and plan-only tickets.
   - **Build**: sending (➤ or Enter) sends it to be built tonight; ⚡ on a waiting card (or Run now
     under the message box) runs it now. **Holding ➤** (half a second, until it turns into ⚡) and letting go sends it to
-    be built now, as soon as it's been checked; sliding off the button first sends nothing. Tab in the message box switches Plan / Build. A message is optional: what was planned is enough. Sent while a Plan answer is still
+    be built now, as soon as it's been checked; sliding off the button first sends nothing. It works on a new ticket too
+    (§5). Tab in the message box switches Plan / Build. A message is optional: what was planned is enough. Sent while a Plan answer is still
     coming (Thinking), it drops that answer (killing its run, with a note) and goes to be built, given what the
     answer was given too; the send button is Build then, not Stop.
 - **Open**: Claude has answered, or a build needs my decision. It stays until I send it to be built, or close it
@@ -90,6 +91,8 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
   - **ask** (a question, research, an opinion, a plan) or **build** (a change);
   - a title (at most 5 words) and the ask (one line);
   - size: S / M / L (for metrics only).
+- A new ticket sent by **holding ➤** says I want it built, now: it's a build unless it's a question, a related thread
+  already does it, or it needs a choice that's really mine (then it's a Plan chat, answered straight away).
 - A new ticket is always a thread of its own. Sorting never moves it into another thread or changes another thread's
   state, mode or review point. (It used to merge follow-ups into the earlier thread; a plain question once pulled a
   queued build back to Plan that way. Old merged tickets are kept, pointing where they went. A report that was merged into the very chat it
@@ -475,7 +478,8 @@ the right. The address says what's open (`#/project/id`), so the phone's back bu
   switch: sorting decides. While it's sorted the new ticket sits in Open (orange, "Checking…" in the chat). A question, an idea or
   anything loose becomes a Plan chat, answered straight away; only a clear instruction I could leave overnight (enough to
   build without asking me anything) moves to Queued. When unsure, sorting picks Plan, except for a ticket sent with
-  Build now (through the API): that's built unless it's a question or needs a choice that's really mine.
+  Build now (holding ➤, "Checking, then building…" in the chat): that's built, now, unless it's a question, a related
+  thread already does it, or it needs a choice that's really mine. With a tool picked, holding is a plain send.
 - **Chat** (right): the selected ticket. My messages in bubbles, Claude's replies as plain text, shown in full (they're
   written as short as they can be, so nothing is tucked away). Under it the message box ("Reply…" in either mode), with
   **+**, the **Plan / Build** switch and ➤. **+** opens a small menu, like Claude's: **Add files**, and **Report this
@@ -491,7 +495,7 @@ the right. The address says what's open (`#/project/id`), so the phone's back bu
   back: the build goes with the recommendation. It moves to Queued straight away, being checked; if such a choice
   is still open, it bounces back to Open in Plan, asking it. Plan chats work the same way: Claude looks things up and
   makes routine choices itself (saying what it chose), and asks only about those. A queued ticket
-  isn't checked again. (A new ticket is checked in Open instead, since most become chats.) **Enter** sends (Build: tonight; holding ➤ builds it now, §4), Ctrl+Enter does nothing,
+  isn't checked again. (A new ticket is checked in Open instead, since most become chats.) **Enter** sends (Build: tonight; holding ➤ builds it now, a new ticket too, §4), Ctrl+Enter does nothing,
   **Shift+Enter** = new line, **Tab** switches Plan / Build. On a phone (touch screen) Enter is a new line in every text box (message, edit, report):
   sending is the button.
 - **Queued** (left, under Open): tickets waiting to build or running, in the same look as Open, with ⚡ (run now;

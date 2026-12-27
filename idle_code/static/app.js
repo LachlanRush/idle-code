@@ -1,7 +1,7 @@
 // idle code: two panes. On the left Open tickets (Claude is waiting on me), with Queued ones (being checked, waiting to
 // build, or running) under them; the selected chat on the right. A new ticket sits in Open while it's checked. The address says what's open: #/project[/id|/new].
 // Sending: Enter sends (Build: for tonight; Run now on it after), Shift+Enter = new line.
-// Holding the send button in Build: built now, once it's checked. Tab in the message box switches Plan/Build.
+// Holding the send button in Build, or on a new ticket: built now, once it's checked. Tab in the message box switches Plan/Build.
 // Ctrl+Enter does nothing.
 // On a phone (touch screen) Enter is a new line: sending is the button.
 const $ = (s, el = document) => el.querySelector(s);
@@ -227,6 +227,7 @@ function syncToolPick(dk) {
   box.innerHTML = tool ? `<span class="tool-chip">${I.spark}${esc(tool.label)}<button type="button" data-tool-unpick title="Not a ${esc(tool.label)}">${I.x}</button></span>` : "";
   $("input[name=tool]", form).value = tool ? tool.slug : "";
   $("textarea", form).placeholder = tool ? tool.ask || `${tool.label}: what's it about?` : "Describe a ticket…";
+  sendTitle(form);
 }
 
 function renderThread(p, t) {
@@ -259,7 +260,7 @@ function renderThread(p, t) {
       : t.login_hold && chatting ? `<div class="thinking limit">${I.pause}${LOGIN_TEXT}${renewLink}</div>`
       : t.retry ? `<div class="thinking limit">${I.pause}<span>${esc(retryText(t))}</span></div>`
       : t.state === "discussing" ? `<div class="thinking">${GLASS}Thinking…</div>`
-      : t.state === "triage" ? `<div class="thinking">${GLASS}${t.now && t.title ? "Checking, then building…" : "Checking…"}</div>` : "";
+      : t.state === "triage" ? `<div class="thinking">${GLASS}${t.now ? "Checking, then building…" : "Checking…"}</div>` : "";
     msgs.innerHTML = `<div class="messages-inner">${stageLine(t)}${t.messages.map((m) => message(m, p.slug, sameThread && m.id > +prevLast)).join("")}${tail}</div>`;
     msgs.dataset.sig = sig;
     scroll = !sameThread || atBottom || toBottom;
@@ -342,8 +343,7 @@ function syncDock(t) {
   send.classList.toggle("stop", stop);
   send.disabled = stop ? false
     : !text && (!t || sorting || (mode === "ask" && !waiting) || (mode === "build" && waiting));
-  send.title = stop ? "Stop"
-    : mode === "ask" && waiting ? "Back to Plan" : mode !== "build" ? "Send" : sorting ? "Build" : "Build tonight (hold: build now)";
+  sendTitle(form);
   if (hold && !canHold(send)) endHold();
   sendIcon(send);
   const status = $(".dock-status", dock);
@@ -353,6 +353,12 @@ function syncDock(t) {
     : t.budget_wait ? `${t.now ? I.bolt : I.moon}${esc(budgetText(t))}${t.now ? "" : `<button class="link" data-now="${t.id}">Run now</button>`}`
     : t.now ? `${I.bolt}Runs next`
     : `${I.moon}Builds tonight<button class="link" data-now="${t.id}">Run now</button>`;
+}
+
+function sendTitle(form) {
+  const mode = form.dataset.mode, now = holdBuilds(form) ? " (hold: build now)" : "";
+  $(".send", form).title = form.dataset.stop ? "Stop" : mode === "ask" && form.dataset.waiting ? "Back to Plan"
+    : mode !== "build" ? "Send" + now : now ? "Build tonight" + now : "Build";
 }
 
 // A tool chat waiting on me: Next, on to its next stage (a work stage is queued like a build).
@@ -647,13 +653,19 @@ async function send(now) {
   finally { toBottom = false; delete form.dataset.busy; ta.disabled = false; syncDock(findThread(board?.projects.find((p) => p.slug === slug), sel)); }
 }
 
-// Holding the send button in Build: the arrow turns into ⚡, and letting go sends it to be built now, once it's checked.
-// Letting go off the button sends nothing. A tap is a click, as ever: tonight.
+// Holding the send button in Build, or on a new ticket: the arrow turns into ⚡, and letting go sends it to be built now,
+// once it's checked (a new ticket that's a question is still answered in Plan). Letting go off the button sends nothing.
+// A tap is a click, as ever: tonight, or a new ticket for sorting to decide.
 let hold = null;             // {el, x, y, on, timer}: on once held long enough
 let heldAt = 0;              // the click that ends a hold doesn't send again
+// Where holding means build now: Build (not while it's being checked), or a new ticket (a tool chat starts at its first stage).
+function holdBuilds(form) {
+  const mode = form.dataset.mode, seg = $(".seg", form);
+  return mode === "new" ? !toolOf(toolPick[form.dataset.draft]) : mode === "build" && !!seg && !seg.hidden;
+}
 function canHold(btn) {
-  const form = btn.closest("form"), seg = $(".seg", form);
-  return btn.isConnected && !btn.disabled && !form.dataset.stop && !form.dataset.busy && form.dataset.mode === "build" && !!seg && !seg.hidden;
+  const form = btn.closest("form");
+  return btn.isConnected && !btn.disabled && !form.dataset.stop && !form.dataset.busy && holdBuilds(form);
 }
 function overHold() {
   const r = hold.el.getBoundingClientRect(), slack = 12;     // a finger is bigger than the button
