@@ -248,9 +248,11 @@ span.spark > svg { display: block; width: 100%; height: 100%; margin: 0; vertica
 .seg button.on { color: var(--text); }
 .seg.build button.on { color: var(--on-accent); }
 .send { display: grid; place-items: center; width: 34px; height: 34px; border-radius: 10px; background: var(--accent);
-  color: var(--on-accent); transition: background .15s, opacity .15s, transform .1s; }
+  color: var(--on-accent); transition: background .15s, opacity .15s, transform .1s;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; }
 .send:hover:not(:disabled) { background: var(--accent-2); }
 .send:active:not(:disabled) { transform: scale(.94); }
+.send.now:not(:disabled) { transform: scale(1.18); }     /* held: let go to build now */
 .send:disabled { opacity: .35; }
 .send svg { width: 17px; height: 17px; stroke-width: 2.1; }
 .send.stop { background: var(--text); color: var(--bg); }

@@ -442,6 +442,7 @@ def test_runs_say_which_mode_when_the_session_was_the_other_one(setup):
     e.build_it(tid, now=True)
     script.append({"kind": "triage", "data": {"kind": "build"}})
     e.chat_step()
+    assert (db.thread(tid)["state"], db.thread(tid)["now"]) == ("queued", 1)     # held send: still now after the check
     script.append({"kind": "build", "check": lambda pr: assert_in(engine.BUILD_NOW, pr),
                    "edit": lambda r: (r / "app.txt").write_text("colour = red\ntheme = 1\n"),
                    "data": {"reply": "Themed.", "finished": True, "review_point": "Themes look right"}})

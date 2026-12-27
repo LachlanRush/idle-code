@@ -1,7 +1,8 @@
 // idle code: two panes. On the left Open tickets (Claude is waiting on me), with Queued ones (being checked, waiting to
 // build, or running) under them; the selected chat on the right. A new ticket sits in Open while it's checked. The address says what's open: #/project[/id|/new].
 // Sending: Enter sends (Build: for tonight; Run now on it after), Shift+Enter = new line.
-// Tab in the message box switches Plan/Build. Ctrl+Enter does nothing.
+// Holding the send button in Build: built now, once it's checked. Tab in the message box switches Plan/Build.
+// Ctrl+Enter does nothing.
 // On a phone (touch screen) Enter is a new line: sending is the button.
 const $ = (s, el = document) => el.querySelector(s);
 const touchScreen = matchMedia("(pointer: coarse)");
@@ -247,7 +248,7 @@ function renderThread(p, t) {
   // Only redraw the chat when it changed, so scrolling and selecting text aren't disturbed by the refresh.
   const last = t.messages[t.messages.length - 1];
   const sig = [t.id, t.state, t.messages.length, last?.id, t.limit_until, t.login_hold, t.retry?.at, t.tool ?? "", t.stage,
-    t.messages.map((m) => `${m.id}${m.editable ? "e" : ""}${m.text.length}`).join(","), editing?.id ?? ""].join(":");
+    t.messages.map((m) => `${m.id}${m.editable ? "e" : ""}${m.text.length}`).join(","), editing?.id ?? "", t.now].join(":");
   let scroll = false;
   if (msgs.dataset.sig !== sig) {
     const [prevId, , , prevLast] = (msgs.dataset.sig || "").split(":");
@@ -258,7 +259,7 @@ function renderThread(p, t) {
       : t.login_hold && chatting ? `<div class="thinking limit">${I.pause}${LOGIN_TEXT}${renewLink}</div>`
       : t.retry ? `<div class="thinking limit">${I.pause}<span>${esc(retryText(t))}</span></div>`
       : t.state === "discussing" ? `<div class="thinking">${GLASS}Thinking…</div>`
-      : t.state === "triage" ? `<div class="thinking">${GLASS}Checking…</div>` : "";
+      : t.state === "triage" ? `<div class="thinking">${GLASS}${t.now && t.title ? "Checking, then building…" : "Checking…"}</div>` : "";
     msgs.innerHTML = `<div class="messages-inner">${stageLine(t)}${t.messages.map((m) => message(m, p.slug, sameThread && m.id > +prevLast)).join("")}${tail}</div>`;
     msgs.dataset.sig = sig;
     scroll = !sameThread || atBottom || toBottom;
@@ -337,12 +338,14 @@ function syncDock(t) {
   // While it's Thinking, Checking or Running, and I'm not typing: Stop. (Typing: sent for after the current run.)
   // Switched to Build while a Plan answer is coming: Build, which drops that answer and builds instead.
   const stop = !!t?.can_stop && !text && !(t.state === "discussing" && mode === "build");
-  if (form.dataset.stop !== (stop ? "1" : "")) { form.dataset.stop = stop ? "1" : ""; send.innerHTML = stop ? I.stop : I.send; }
+  form.dataset.stop = stop ? "1" : "";
   send.classList.toggle("stop", stop);
   send.disabled = stop ? false
     : !text && (!t || sorting || (mode === "ask" && !waiting) || (mode === "build" && waiting));
   send.title = stop ? "Stop"
-    : mode === "ask" && waiting ? "Back to Plan" : mode === "build" ? "Build" : "Send";
+    : mode === "ask" && waiting ? "Back to Plan" : mode !== "build" ? "Send" : sorting ? "Build" : "Build tonight (hold: build now)";
+  if (hold && !canHold(send)) endHold();
+  sendIcon(send);
   const status = $(".dock-status", dock);
   status.innerHTML = t && notices[t.id] ? notices[t.id] : !waiting ? nextStage(t) : t.limit_until ? `${I.pause}${esc(limitText(t))}`
     : t.login_hold ? `${I.pause}${LOGIN_TEXT}${renewLink}`
@@ -643,6 +646,63 @@ async function send(now) {
   } catch (err) { alert("Couldn't send: " + err.message); }
   finally { toBottom = false; delete form.dataset.busy; ta.disabled = false; syncDock(findThread(board?.projects.find((p) => p.slug === slug), sel)); }
 }
+
+// Holding the send button in Build: the arrow turns into ⚡, and letting go sends it to be built now, once it's checked.
+// Letting go off the button sends nothing. A tap is a click, as ever: tonight.
+let hold = null;             // {el, x, y, on, timer}: on once held long enough
+let heldAt = 0;              // the click that ends a hold doesn't send again
+function canHold(btn) {
+  const form = btn.closest("form"), seg = $(".seg", form);
+  return btn.isConnected && !btn.disabled && !form.dataset.stop && !form.dataset.busy && form.dataset.mode === "build" && !!seg && !seg.hidden;
+}
+function overHold() {
+  const r = hold.el.getBoundingClientRect(), slack = 12;     // a finger is bigger than the button
+  return hold.x > r.left - slack && hold.x < r.right + slack && hold.y > r.top - slack && hold.y < r.bottom + slack;
+}
+function sendIcon(btn) {
+  const now = !!hold?.on && hold.el === btn && overHold();
+  const name = btn.closest("form").dataset.stop ? "stop" : now ? "bolt" : "send";
+  btn.classList.toggle("now", now);
+  if (btn.dataset.icon !== name) { btn.dataset.icon = name; btn.innerHTML = I[name]; }
+}
+function endHold() {
+  const h = hold;
+  if (!h) return;
+  hold = null;
+  clearTimeout(h.timer);
+  if (h.on) heldAt = Date.now();
+  sendIcon(h.el);
+}
+document.addEventListener("pointerdown", (e) => {
+  const btn = e.target.closest("#dock .send");
+  if (!btn || e.button || !e.isPrimary || !canHold(btn)) return;
+  endHold();
+  hold = {el: btn, x: e.clientX, y: e.clientY, on: false};
+  hold.timer = setTimeout(() => {
+    if (!canHold(btn)) return endHold();
+    hold.on = true;
+    navigator.vibrate?.(10);
+    sendIcon(btn);
+  }, 500);
+});
+addEventListener("pointermove", (e) => {
+  if (!hold || !e.isPrimary) return;
+  hold.x = e.clientX; hold.y = e.clientY;
+  if (hold.on) sendIcon(hold.el);
+  else if (!overHold()) endHold();
+});
+addEventListener("pointerup", (e) => {
+  if (!hold || !e.isPrimary) return;
+  hold.x = e.clientX; hold.y = e.clientY;
+  const go = hold.on && overHold() && canHold(hold.el);
+  endHold();
+  if (go) send(true);
+});
+addEventListener("pointercancel", endHold);
+document.addEventListener("contextmenu", (e) => { if (hold) e.preventDefault(); });
+addEventListener("click", (e) => {
+  if (Date.now() - heldAt < 500 && e.target.closest?.("#dock .send")) { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
 
 // Stop and an edit show straight away, as the server will have them, without waiting for it: the ticket is changed
 // here and drawn, and a board load that was already on its way (from before) is ignored when it arrives.
