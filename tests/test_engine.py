@@ -1145,19 +1145,18 @@ def test_build_stopped_by_the_usage_limit_says_when_it_carries_on(setup, monkeyp
 
 
 def test_limit_message_says_when_the_share_lets_it_carry_on(setup, monkeypatch):
-    """#72: a night build cut off by the limit with today's share used up says it carries on the next night, not at
-    the reset; with share left, at the reset."""
+    """#72: a night build cut off by the limit with today's line reached says it carries on the next night, not at
+    the reset; below the line, at the reset."""
     import datetime as _dt
     e, repo, origin, script = setup
     monkeypatch.setattr(budget, "may_start", REAL_MAY_START)
     at = lambda *a: _dt.datetime(*a).astimezone().timestamp()
     now, reset, week = at(2026, 12, 14, 22, 39), at(2026, 12, 15, 1, 21), at(2026, 12, 16, 21)
     monkeypatch.setattr(budget.time, "time", lambda: now)
-    db.add_reading({"at": at(2026, 12, 14, 8, 5), "five_hour": 0.0, "seven_day": 0.28, "seven_resets": week})
-    db.add_reading({"at": now, "five_hour": 1.0, "seven_day": 0.72, "five_resets": reset - 60, "seven_resets": week})
+    db.add_reading({"at": now, "five_hour": 1.0, "seven_day": 0.78, "five_resets": reset - 60, "seven_resets": week})
     tid = e.new_ticket("demo", "make it blue")
     msg = e._limit_message(db.thread(tid), reset)
-    assert "but today's share of the week is used up, so it carries on at 2026-12-15 22:00" in msg
+    assert "but the week has reached today's line of 77%, so it carries on at 2026-12-15 22:00" in msg
     db.add_reading({"at": now + 1, "five_hour": 1.0, "seven_day": 0.59, "five_resets": reset - 60, "seven_resets": week})
     assert "It carries on after the limit resets (2026-12-15 01:21)" in e._limit_message(db.thread(tid), reset)
 
@@ -1166,7 +1165,7 @@ def test_next_build_held_back_by_the_budget_says_why_on_the_page(setup, monkeypa
     from fastapi.testclient import TestClient
     from idle_code import web
     e, repo, origin, script = setup
-    monkeypatch.setattr(budget, "may_start", lambda *a, **k: (False, "today's share used (31.0% of the week, of 27.9%)"))
+    monkeypatch.setattr(budget, "may_start", lambda *a, **k: (False, "today's line reached: 63% of the week (at 64%)"))
     monkeypatch.setattr(budget, "carries_on_at", lambda *a, **k: (1234.0, ""))
     monkeypatch.setattr(budget, "retry_in", lambda *a, **k: 0)
     tid = e.new_ticket("demo", "make it blue")
@@ -1174,9 +1173,44 @@ def test_next_build_held_back_by_the_budget_says_why_on_the_page(setup, monkeypa
     assert not e.build_step()
     c = TestClient(web.create_app(e))
     items = {i["id"]: i for col in c.get("/api/board").json()["projects"] for i in col["pending"] + col["answered"]}
-    assert items[tid]["budget_wait"] == {"id": tid, "why": "today's share of the week is used up", "at": 1234.0}
+    assert items[tid]["budget_wait"] == {"id": tid, "why": "the week has reached today's line of 63%", "at": 1234.0}
     db.update_thread(tid, state="waiting")                    # nothing to build: no longer held
     assert not e.build_step() and e.budget_wait == {}
+
+
+def test_run_now_goes_ahead_of_a_night_build_held_by_the_line(setup, monkeypatch):
+    """#135: Run now ignores the week's line and isn't stuck behind a night build it holds. That one was cut off with its
+    work in the same project's folder: it's kept for it, not mixed into the Run now's commit."""
+    e, repo, origin, script = setup
+    monkeypatch.setattr(budget, "in_night", lambda *a, **k: True)
+    held = {"on": False}
+    monkeypatch.setattr(budget, "may_start", lambda cfg, reading, night=False, t=None:
+                        (False, "today's line reached: 63% of the week (at 64%)") if held["on"] and night else (True, "ok"))
+    monkeypatch.setattr(budget, "carries_on_at", lambda *a, **k: (1234.0, ""))
+    monkeypatch.setattr(budget, "retry_in", lambda *a, **k: 0)
+    a, b = e.new_ticket("demo", "a long one"), e.new_ticket("demo", "make it blue")
+    db.update_thread(a, title="Long", state="queued")
+    script.append({"kind": "build", "edit": lambda r: (r / "half.txt").write_text("half\n"), "killed": True})
+    assert e.build_step()
+    assert db.thread(a)["resume"] == 1 and (repo / "half.txt").exists()
+
+    held["on"] = True
+    db.update_thread(b, title="Blue", state="queued")
+    assert not e.build_step() and e.budget_wait["id"] == a     # both are night builds: nothing runs
+    e.run_now(b)
+    script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
+                   "data": {"reply": "Blue.", "finished": True, "review_point": None}})
+    assert e.build_step() and db.thread(b)["state"] == "done"
+    assert sh(repo, "git", "show", "--format=", "--name-only", "HEAD") == "app.txt" and not (repo / "half.txt").exists()
+    t = db.thread(a)
+    assert (t["state"], t["resume"], t["stashed"]) == ("queued", 1, 1) and e.budget_wait["id"] == a
+
+    held["on"] = False
+    script.append({"kind": "build", "check": lambda pr: assert_in("Carry on and finish", pr),
+                   "edit": lambda r: assert_in("half", (r / "half.txt").read_text()),
+                   "data": {"reply": "Done.", "finished": True, "review_point": None}})
+    assert e.build_step() and db.thread(a)["state"] == "done" and not script
+    assert sh(repo, "git", "show", "--format=", "--name-only", "HEAD") == "half.txt"
 
 
 def test_build_that_commits_itself_is_still_committed_pushed_and_deployed(setup, monkeypatch):

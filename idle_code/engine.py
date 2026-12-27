@@ -601,8 +601,9 @@ class Engine:
                 c.execute("UPDATE threads SET attempts = 0")
             db.kv_set("attempts_day", day)
 
-    def next_build(self) -> dict | None:
-        night = budget.in_night(self.cfg)
+    def next_build(self, only_now: bool = False) -> dict | None:
+        """only_now: the next one marked Now, past the night's own."""
+        night = budget.in_night(self.cfg) and not only_now
         order = {s: i for i, s in enumerate(db.project_order(self.cfg.reports))}   # idle-code itself first
         cands = [t for t in db.threads("state = 'queued'")
                  if (night or t["now"]) and t["project"] in self.cfg.projects
@@ -626,42 +627,46 @@ class Engine:
             return False
         p = self.project(t["project"])
         reading = budget.current(self.cfg, p)
-        night = not t["now"]                    # started by the night window: it stays inside it
-        base = db.first_reading_since(budget.day_start(self.cfg))
-        ok, why = budget.may_start(self.cfg, reading, base, night=night)
+        night = not t["now"]                    # started by the night window: it stays inside it, and under the line
+        ok, why = budget.may_start(self.cfg, reading, night=night)
+        self.budget_wait = {} if ok else self._budget_wait(t, reading, why)
+        if not ok and night and (now := self.next_build(only_now=True)):     # Run now isn't held up behind it
+            t, night = now, False
+            ok, why = budget.may_start(self.cfg, reading, night=False)
+            if not ok:
+                self.budget_wait = self._budget_wait(t, reading, why)
         self.status["gate"] = why
         if not ok:
-            self.budget_wait = self._budget_wait(t, reading, base, why)
             self.build_wake.wait(budget.retry_in(self.cfg, reading, night))
             return False
-        self.budget_wait = {}
         with self.lock:
             self.build(t)
         return True
 
     def _limit_message(self, t: dict, until: float) -> str:
-        """A build cut off by the usage limit: when it really carries on. The reset may not be enough (today's share
-        used up, or a night build whose reset falls in the daytime or the night's last minutes)."""
-        at, why = budget.carries_on_at(self.cfg, db.last_reading(), db.first_reading_since(budget.day_start(self.cfg)),
-                                       night=not t["now"], after=until)
+        """A build cut off by the usage limit: when it really carries on. The reset may not be enough (today's line
+        reached, or a night build whose reset falls in the daytime or the night's last minutes)."""
+        at, why = budget.carries_on_at(self.cfg, db.last_reading(), night=not t["now"], after=until)
         msg = "Usage limit reached: the build stopped before finishing. "
         if at > until and why:
             return msg + f"The limit resets at {fmt_time(until)}, but {why}, so it carries on at {fmt_time(at)}."
         return msg + f"It carries on after the limit resets ({fmt_time(at)})."
 
-    def _budget_wait(self, t: dict, reading: dict | None, base: dict | None, why: str) -> dict:
+    def _budget_wait(self, t: dict, reading: dict | None, why: str) -> dict:
         """For the page: the next build, held back by the budget, says why and when it carries on."""
         after = time.time()
         if why.startswith("5-hour") and (reading or {}).get("five_resets"):
             after = max(after, reading["five_resets"])
-        at, _ = budget.carries_on_at(self.cfg, reading, base, night=not t["now"], after=after)
+        at, _ = budget.carries_on_at(self.cfg, reading, night=not t["now"], after=after)
         return {"id": t["id"], "why": budget.plain(why), "at": at if reading else 0}     # 0: not known
 
     def build(self, t: dict) -> None:
         p = self.project(t["project"])
         self.status["build"] = f"building #{t['id']} ({p.slug})"
         gitops.ensure_dev(p)
-        if gitops.has_changes(p) and not t["resume"]:
+        if gitops.has_changes(p) and self._park_cut_off(p, t["id"]):
+            pass
+        elif gitops.has_changes(p) and not t["resume"]:
             if gitops.put_aside(p, f"idle-orphan-{int(time.time())}"):
                 log.warning("%s had uncommitted changes before #%s; stashed them", p.slug, t["id"])
         clash = ""
@@ -669,6 +674,7 @@ class Engine:
             clash = gitops.unstash(p, t["id"])
             db.update_thread(t["id"], stashed=0)
         db.update_thread(t["id"], state="building")
+        db.kv_set(f"work_of:{p.slug}", str(t["id"]))     # whose work is in the folder, if this is cut off
         start = gitops.head(p)               # what idle-code's commit of this build goes on top of
         elsewhere = len(db.commits("thread_id = ? AND project != ?", (t["id"], p.slug)))   # idle-code's: in others
 
@@ -781,6 +787,17 @@ class Engine:
             r = self._build_run(t, p, "Your change is committed, but deploying it failed. Fix the cause in /work "
                                       "(idle-code commits and deploys again when you finish). If the cause is one of idle-code's commands "
                                       "for this project rather than your change, propose the fix to it as its notes say.\n\n" + out)
+
+    def _park_cut_off(self, p: Project, thread_id: int) -> bool:
+        """Another ticket's build was cut off and left its work in the folder (Run now went ahead of it): put it aside
+        under that ticket, so it comes back when that one carries on."""
+        owner = db.thread(int(db.kv_get(f"work_of:{p.slug}") or 0))
+        if not owner or owner["id"] == thread_id or not owner["resume"] or owner["stashed"]:
+            return False
+        if not gitops.stash(p, owner["id"]):
+            return False
+        db.update_thread(owner["id"], stashed=1)
+        return True
 
     def _shorten(self, t: dict, p: Project, reply: str) -> str:
         """A build's reply over the limit: the same session rewrites it once. The original stays if that fails."""
@@ -1284,7 +1301,7 @@ class Engine:
             if not self.lock.acquire(blocking=False):
                 raise ValueError("A build is running: try again when it's finished")
             try:
-                if gitops.stash(self.project(t["project"]), thread_id):
+                if not t["stashed"] and gitops.stash(self.project(t["project"]), thread_id):   # (or parked already)
                     upd["stashed"] = 1
                 upd["resume"] = 0
             finally:

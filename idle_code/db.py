@@ -370,12 +370,6 @@ def last_reading() -> dict | None:
         return dict(r) if r else None
 
 
-def first_reading_since(t: float) -> dict | None:
-    with connect() as c:
-        r = c.execute("SELECT * FROM readings WHERE at >= ? ORDER BY at LIMIT 1", (t,)).fetchone()
-        return dict(r) if r else None
-
-
 def project_order(first: str | None = None) -> list[str]:
     """Highest priority first; `first` (idle-code itself) always comes before the rest, whatever order they're in."""
     with connect() as c:

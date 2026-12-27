@@ -13,8 +13,7 @@ night_start = "22:00"     # builds run in the night window, or straight away whe
 night_end = "08:00"       # night builds stop by here; also where one budget day ends and the next starts
 
 [budget]
-daily_share = 0.142857    # kept for the reset day's daytime; each day otherwise gets what's left / nights left
-buffer = 0.02             # the week is paced to end at 100 % less this
+buffer = 0.02             # the week is paced to end at 100 % less this, a seventh of it (14 %) a day
 five_hour_max = 0.90      # and only while the 5-hour window is below this (less, for a window past night_end)
 reading_max_age_s = 300   # older readings are refreshed with a one-word probe
 

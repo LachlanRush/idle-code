@@ -49,47 +49,55 @@ def night_left(cfg: Config, t: float | None = None) -> float:
     return next(_times(cfg, cfg.night_end, t)) - t if in_night(cfg, t) else 0.0
 
 
-def used_today(reading: dict, base: dict | None) -> float:
-    """How much of the weekly allowance went since the day started."""
-    if base is None or reading.get("seven_day") is None or base.get("seven_day") is None:
+WEEK = 7 * 86400
+
+
+def _week_end(resets: float, t: float) -> float:
+    """The end of the week `t` is in, from a reading's reset time (which may have passed since)."""
+    while resets <= t:
+        resets += WEEK
+    return resets
+
+
+def week_used(reading: dict, t: float | None = None) -> float:
+    """How much of the week is used now: 0 if the week the reading saw has already reset."""
+    resets = reading.get("seven_resets")
+    if resets and resets <= (t or time.time()):
         return 0.0
-    if week_reset(reading, base):
-        return reading["seven_day"]                     # the week reset during the day: count from zero
-    return max(0.0, reading["seven_day"] - base["seven_day"])
+    return reading.get("seven_day") or 0.0
 
 
-def week_reset(reading: dict, base: dict | None) -> bool:
-    return bool(base and base.get("seven_resets") and reading.get("seven_resets")
-                and reading["seven_resets"] != base["seven_resets"])
-
-
-def allowance(cfg: Config, seven_day: float, resets: float | None, start: float) -> float:
-    """How much of the week a budget day starting at `start` may use: its 1/7 plus whatever earlier days didn't use.
-    That's what's left of the week (less the buffer), less a normal 1/7 kept for each later day before the reset (and
-    for the reset day's daytime, when the week resets in the daytime, before that day's night). A day never gets less
-    than 1/7 while any of the week is left; the reset day itself gets all that's left."""
-    if not resets or resets <= start:
-        return cfg.daily_share - cfg.buffer
-    nights = 0
-    for n in _times(cfg, cfg.night_start, start):
-        if n >= resets:
+def week_line(cfg: Config, resets: float | None, t: float | None = None) -> float:
+    """How far the week's use may go by the end of the budget day `t` is in: a line that rises by the same share
+    (what's left of the week after the buffer, / 7 = 14 %) each day. The day the week resets in belongs to two weeks, so
+    each gets half its share: with a reset on Wednesday 21:00, 7 % that night, 21 % Thursday … 91 % Tuesday, and 98 %
+    on Wednesday until the reset. What a day doesn't use is there for the later ones; what it overshoots comes off them."""
+    full = 1 - cfg.buffer
+    if not resets:
+        return full
+    t = t or time.time()
+    end = _week_end(resets, t)
+    later = 0                                           # budget days of this week still to start
+    for x in _times(cfg, cfg.night_end, t):
+        if x >= end:
             break
-        nights += 1
-    left = max(0.0, 1 - cfg.buffer - seven_day)
-    if nights == 0:
-        return left
-    reserve = 0.0 if in_night(cfg, resets) else cfg.daily_share
-    later = (nights - 1) * cfg.daily_share + reserve
-    return max(left - later, min(left, cfg.daily_share))
+        later += x > t
+    if not later:
+        return full
+    share = full / 7
+    last = share if day_start(cfg, end) == end else share / 2      # a reset right between two days splits neither
+    return full - (later - 1) * share - last
 
 
-def today_allowance(cfg: Config, reading: dict, base: dict | None, t: float | None = None) -> float:
-    start = day_start(cfg, t)
-    if base is None or base.get("seven_day") is None:
-        base = reading
-    if week_reset(reading, base):                       # a new week began today: share that one out from its start
-        return allowance(cfg, 0.0, reading.get("seven_resets"), base["seven_resets"])
-    return allowance(cfg, base["seven_day"], base.get("seven_resets"), start)
+def day_used(cfg: Config, reading: dict, t: float | None = None) -> float:
+    """How much of today's own share is used (0–1): from yesterday's line up to today's. 0 while the week is still
+    below yesterday's."""
+    t = t or time.time()
+    resets, start = reading.get("seven_resets"), day_start(cfg, t)
+    line = week_line(cfg, resets, t)
+    first = not resets or start <= _week_end(resets, t) - WEEK      # the week began today
+    before = 0.0 if first else week_line(cfg, resets, start - 1)
+    return min(1.0, max(0.0, (week_used(reading, t) - before) / (line - before)))
 
 
 def five_hour(reading: dict, t: float | None = None) -> float:
@@ -117,9 +125,9 @@ def five_hour_cap(cfg: Config, reading: dict, night: bool, t: float | None = Non
 NIGHT_MIN_LEFT = 600        # a night build doesn't start this close to the night's end
 
 
-def may_start(cfg: Config, reading: dict | None, base: dict | None, night: bool = False,
-              t: float | None = None) -> tuple[bool, str]:
-    """`night`: a build started because it's night (not marked Now): it stays inside the night window."""
+def may_start(cfg: Config, reading: dict | None, night: bool = False, t: float | None = None) -> tuple[bool, str]:
+    """`night`: a build started because it's night (not marked Now): it stays inside the night window and under the
+    week's line. Run now overrides both; only a nearly full 5-hour window holds it."""
     t = t or time.time()
     if reading is None or reading.get("seven_day") is None:
         return False, "no usage reading"
@@ -128,33 +136,36 @@ def may_start(cfg: Config, reading: dict | None, base: dict | None, night: bool 
     five, cap = five_hour(reading, t), five_hour_cap(cfg, reading, night, t)
     if five >= cap:
         return False, f"5-hour window at {five:.0%} (limit {cap:.0%})"
-    used, allowed = used_today(reading, base), today_allowance(cfg, reading, base, t)
-    if used >= allowed:
-        return False, f"today's share used ({used:.1%} of the week, of {allowed:.1%})"
-    return True, f"ok: today {used:.1%} of {allowed:.1%} of the week, 5-hour {five:.0%} (limit {cap:.0%})"
+    used, line = week_used(reading, t), week_line(cfg, reading.get("seven_resets"), t)
+    if night and used >= line - 1e-9:
+        return False, f"today's line reached: {line:.0%} of the week (at {used:.0%})"
+    return True, f"ok: week at {used:.0%} (today's line {line:.0%}), 5-hour {five:.0%} (limit {cap:.0%})"
 
 
-def carries_on_at(cfg: Config, reading: dict | None, base: dict | None, night: bool, after: float,
-                  t: float | None = None) -> tuple[float, str]:
+def carries_on_at(cfg: Config, reading: dict | None, night: bool, after: float) -> tuple[float, str]:
     """When a build held up until `after` (the usage limit's reset) will start again, and why it waits past `after`
-    ("" when it doesn't). The 5-hour window is taken as reset by then; a new budget day starts from `reading`.
-    `night`: a night build, which only starts in the night window."""
-    t = t or time.time()
+    ("" when it doesn't). The 5-hour window is taken as reset by then, and the week's use as it is in `reading`.
+    `night`: a night build, which only starts in the night window, under the week's line (which may take a few days to
+    rise above an overshoot)."""
     if reading is None or reading.get("seven_day") is None:
         return after, ""
     fresh = dict(reading, five_hour=0.0, five_resets=None)
-    day_end = next(_times(cfg, cfg.night_end, after))
-    cands = {after, day_end}
+    cands = {after}
     if night:
-        starts = _times(cfg, cfg.night_start, after)
-        cands |= {next(starts), next(starts)}
+        last = after
+        if reading.get("seven_resets"):
+            last = _week_end(reading["seven_resets"], after)
+            cands.add(last)
+        for x in _times(cfg, cfg.night_start, after):   # each night to the reset, and the two after
+            cands.add(x)
+            if x > last + 86400:
+                break
     why = ""
     for c in sorted(cands):
         if night and not in_night(cfg, c):
             why = why or "it's a night build"
             continue
-        same_day = day_start(cfg, c) == day_start(cfg, t)
-        ok, refused = may_start(cfg, fresh, base if same_day else fresh, night=night, t=c)
+        ok, refused = may_start(cfg, fresh, night=night, t=c)
         if ok:
             return c, ("" if c == after else why)
         why = why or plain(refused)
@@ -163,8 +174,8 @@ def carries_on_at(cfg: Config, reading: dict | None, base: dict | None, night: b
 
 def plain(refused: str) -> str:
     """Why `may_start` refused, in words for a message or the page."""
-    if refused.startswith("today's share"):
-        return "today's share of the week is used up"
+    if refused.startswith("today's line reached: "):
+        return f"the week has reached today's line of {refused.split()[3]}"
     if refused.startswith("5-hour window at "):
         return "the 5-hour window is at " + refused.split()[3]
     return refused
@@ -194,15 +205,11 @@ def current(cfg: Config, p: Project, max_age: int | None = None) -> dict | None:
 
 
 def status(cfg: Config) -> dict:
-    """For the page: today's use, the 5-hour window, resets."""
+    """For the page: the week's use and today's line, the 5-hour window, resets."""
     r = db.last_reading()
     if not r:
         return {"reading": None}
-    base = db.first_reading_since(day_start(cfg))
-    used, allowed = used_today(r, base), today_allowance(cfg, r, base)
-    return {"reading": r, "used_today": used, "allowance": allowed,
-            "daily_share": cfg.daily_share,
-            # the top bar's two meters: the 5-hour window now, and how much of today's share is left (today's share
-            # stretched to 100 %)
-            "five_hour": five_hour(r), "today_left": max(0.0, 1 - used / allowed) if allowed > 0 else 0.0,
+    return {"reading": r, "week_used": week_used(r), "week_line": week_line(cfg, r.get("seven_resets")),
+            # the top bar's two meters: the 5-hour window now, and how much of today's own share of the week is used
+            "five_hour": five_hour(r), "today_used": day_used(cfg, r),
             "night": in_night(cfg), "night_start": cfg.night_start}

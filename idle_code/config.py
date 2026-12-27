@@ -44,7 +44,6 @@ class Config:
     hosts: list[str]
     night_start: str
     night_end: str
-    daily_share: float
     buffer: float
     five_hour_max: float
     reading_max_age_s: int
@@ -100,7 +99,7 @@ def load(path: Path | None = None) -> Config:
     return Config(
         port=raw["server"]["port"], hosts=raw["server"]["hosts"],
         night_start=s["night_start"], night_end=s["night_end"],
-        daily_share=b["daily_share"], buffer=b["buffer"], five_hour_max=b["five_hour_max"],
+        buffer=b["buffer"], five_hour_max=b["five_hour_max"],
         reading_max_age_s=b.get("reading_max_age_s", 300),
         models=raw["models"], effort=raw.get("effort", {}), container=raw["container"], projects=projects,
         reports=raw["server"].get("reports", "idle-code"),

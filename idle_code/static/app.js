@@ -140,7 +140,7 @@ const limitText = (t) => `Usage limit reached · carries on at ${whenText(t.limi
 const LOGIN_TEXT = "Waiting for Claude login to be renewed";
 const retryText = (t) => `Couldn't ${t.state === "triage" ? "check" : "answer"}${t.retry.error ? ": " + t.retry.error : ""} · tries again at ${whenText(t.retry.at)}`;
 const renewLink = `<button class="link" data-login>Renew</button>`;
-// The next build, held back by the budget: "Today's share of the week is used up · carries on at 10:00 pm".
+// The next build, held back by the budget: "The week has reached today's line of 63% · carries on at 10:00 pm".
 const budgetText = (t) => {
   const why = t.budget_wait.why;
   return `${why[0].toUpperCase()}${why.slice(1)}` + (t.budget_wait.at ? ` · carries on at ${whenText(t.budget_wait.at)}` : "");
@@ -392,18 +392,17 @@ function quoteDoc() {
 }
 
 // ---------- the page ----------
-// Two meters in the top bar (#96): how full the 5-hour window is, and how much of today's share of the week is left,
-// today's share stretched to 100 %. The exact figures are in their tooltips.
+// Two meters in the top bar (#96): how full the 5-hour window is, and how much of today's own share of the week is
+// used (Sunday's: from 49 % of the week to 63 %; 0 while the week is below that). The exact figures are in their tooltips.
 function usageMeters(u) {
   if (!u?.reading) return "";
   const p = (x) => `${Math.round(Math.min(1, Math.max(0, x)) * 100)}%`;
   const meter = (cls, label, value, title) => `<span class="meter ${cls}" title="${esc(title)}"><span class="m-label">${label}</span>`
     + `<span class="m-bar"><i style="width:${p(value)}"></i></span><span class="m-num">${p(value)}</span></span>`;
   const r = u.reading, resets = r.five_resets && r.five_resets * 1000 > Date.now() ? ` · resets ${whenText(r.five_resets)}` : "";
-  const of = (x) => `${(x * 100).toFixed(1)} %`;
   return meter(u.five_hour >= 0.8 ? "high" : "", "5h", u.five_hour, `5-hour window: ${p(u.five_hour)} used${resets}`)
-    + meter(u.today_left <= 0.2 ? "high" : "", "Today", u.today_left,
-      `Today: ${p(u.today_left)} left · ${of(u.used_today)} of the week used, of ${of(u.allowance)} for today`);
+    + meter(u.today_used >= 0.8 ? "high" : "", "Today", u.today_used,
+      `Week at ${p(u.week_used)}, may go to ${p(u.week_line)} today`);
 }
 let version = null;
 const drafting = () => [...document.querySelectorAll("textarea, input[type=text]")].some((t) => t.value.trim())

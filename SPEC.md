@@ -194,17 +194,28 @@ line (the documented source) does not run in headless runs.
   (one-word reply on Haiku) to get a fresh one.
 
 **Rule, checked only when a build is about to start:**
-- **Pace the week, don't cap the day at 1/7.** The aim is to use everything that won't take the week over 100 % (less
-  a 2 % buffer) by the weekly reset. A budget day runs from the end of one night window (08:00) to the next, and gets
-  its 1/7 plus whatever earlier days didn't use. Its allowance is set from the reading at its start: what's left of
-  the week, less a normal 1/7 kept for each later day before the reset (and for the reset day's daytime, when the week
-  resets in the daytime, e.g. Wednesday 21:00, before that day's night). E.g. Monday at 27 % with the reset on
-  Wednesday 21:00: 98 − 27 − 14.3 (Tuesday) − 14.3 (Wednesday's daytime) ≈ 42 %, so Monday may go to about 69 %. A
-  day never gets less than 1/7 while any of the week is left; the reset day gets all that's left, and the buffer only
-  bites at the end of the week. After a reset the new week starts at 1/7 a day, more as days underspend. The day's
-  allowance counts everything on that account that day: my own chats and Build nows in the daytime, then the night's
-  builds. When the next build is held back by it (or by the 5-hour window, or the night's end), its ticket says why
-  and when it carries on, instead of "Builds tonight".
+- **A line for the week that rises 14 % a day.** The aim is to use everything that won't take the week over 100 %
+  (less a fixed 2 % buffer) by the weekly reset: 98 / 7 = 14 % a day. A budget day runs from the end of one night
+  window (08:00) to the next, and there's no share per day, only how far the week's total may go by the end of it. The
+  week resets on Wednesday at 21:00 (a time Anthropic assigns to the account; it can't be changed), so Wednesday is in
+  two weeks and its 14 % is split between them:
+
+  | Budget day | The week may reach |
+  |---|---|
+  | Wednesday night, after the reset | 7 % |
+  | Thursday, Friday, Saturday | 21, 35, 49 % |
+  | Sunday, Monday, Tuesday | 63, 77, 91 % |
+  | Wednesday, until the reset | 98 % |
+
+  What a day doesn't use is there for the later ones; what it overshoots comes off them. Everything on the account
+  counts: my own chats and Run nows in the daytime, then the night's builds. When the next build is held back by it (or
+  by the 5-hour window, or the night's end), its ticket says why and when it carries on, instead of "Builds tonight".
+- **Run now overrides the line** (and the night): only a 5-hour window at 90 % holds it, or Claude's own limits. It goes
+  ahead of a night build that's held back. If a cut-off build's work is in that project's folder, it's stashed under
+  its ticket and comes back when that one carries on.
+- **The top bar's two meters** both fill up as they're used, orange from 80 %: **5h**, the 5-hour window; **Today**, how
+  much of today's own share is used, e.g. Sunday from 49 % of the week (0) to 63 % (full). It stays at 0 while the week
+  is below that; how far below isn't shown, but the tooltip gives the week's use and today's line.
 - **Nights are idle-code's, days are mine.** Automatic builds only start between 22:00 and 08:00; nothing starts by
   itself in the daytime. A night build stops at 08:00 at the latest (its time limit is cut to the night's end), and
   none starts in the last 10 minutes; one stopped at 08:00 carries on the next night, and doesn't count as a failed
@@ -213,7 +224,7 @@ line (the documented source) does not run in headless runs.
   08:00 is used only for its night part: one from 04:00 to 09:00 only up to 90 % × 4/5 = 72 %, leaving the rest for
   me. When only the 5-hour window is in the way, the next check is just after it resets, so the next window is taken
   as soon as it opens; a build that hits the limit anyway waits for the reset and resumes; its message says when it really carries on
-  (after the reset, or the next night if today's share is used up by then). Any run that hits the
+  (after the reset, or the next night if today's line is reached by then). Any run that hits the
   limit (a build, sorting, a check or a Plan answer) holds everything until it resets, across a restart too; the page
   shows the held tickets with "Usage limit reached · carries on at …" and a still orange ring, not as busy. Two windows fit a night
   (22:00–03:00 and 03:00–08:00) when the first starts at 22:00.
@@ -545,7 +556,7 @@ goes in the project they were started from. No extra folder, mount or network: b
 4. **One real ticket — done (2026-12-11).** music-hunter feedback #151 (sync shown only in the ⋯ menu, laptop count
    only), run by `scripts/run-ticket.sh` with `prompts/build.md`, Opus, in music-hunter's container:
    - 7.6 minutes, 34 turns. idle-code's account: weekly 0 → 1 %, 5-hour 0 → 9 % (Claude's list-price estimate
-     $2.33). So roughly 14 tickets this size fit in a day's 1/7 share, and about 11 in one 5-hour window.
+     $2.33). So roughly 14 tickets this size fit in a day's 14 %, and about 11 in one 5-hour window.
    - It found the code, changed it, ran the type check and unit tests, rebuilt the web bundle, ran the app on a
      scratch server with made-up sync numbers and checked it in headless Chromium at phone and desktop size, and
      noted the change in music-hunter's SPEC.md. Secret files were empty to it; the PC's `.venv` wasn't touched.
