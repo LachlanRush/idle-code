@@ -285,6 +285,29 @@ def test_ask_mode_answers_straight_away_then_build_sends_it(setup, monkeypatch):
     assert db.thread(tid)["state"] == "done" and [i["id"] for i in e.review_items()] == [tid]
 
 
+def test_page_code_is_one_version(setup, tmp_path, monkeypatch):
+    """A deploy that changes the files under a running version doesn't change its page, and no cache can mix two (#136)."""
+    import re
+    import shutil
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    e, repo, origin, script = setup
+    static = tmp_path / "static-copy"
+    shutil.copytree(web.STATIC, static)
+    monkeypatch.setattr(web, "STATIC", static)
+    c = TestClient(web.create_app(e))
+    old = (static / "app.js").read_text()
+    urls = lambda c: re.findall(r'"(/static/(?:app\.js|style\.css)\?v=\w+)"', c.get("/").text)
+    assert len(urls(c)) == 2 and c.get("/").headers["cache-control"] == "no-cache"
+    css, js = urls(c)
+    (static / "app.js").write_text("// new")
+    assert urls(c) == [css, js] and c.get(js).text == old and "immutable" in c.get(js).headers["cache-control"]
+    new = TestClient(web.create_app(e))                    # restarted: a new address, and the old one isn't kept
+    assert urls(new)[0] == css and urls(new)[1] != js and new.get(urls(new)[1]).text == "// new"
+    assert new.get(js).headers["cache-control"] == "no-store"
+    assert new.get("/static/fonts/inter.woff2").status_code == 200
+
+
 def test_api_request_bodies(setup):
     from fastapi.testclient import TestClient
     from idle_code import web

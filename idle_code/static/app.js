@@ -397,7 +397,8 @@ function quoteDoc() {
 function usageMeters(u) {
   if (!u?.reading) return "";
   const p = (x) => `${Math.round(Math.min(1, Math.max(0, x)) * 100)}%`;
-  const meter = (cls, label, value, title) => `<span class="meter ${cls}" title="${esc(title)}"><span class="m-label">${label}</span>`
+  // A figure this page doesn't get (it's older or newer than the server) leaves its meter out.
+  const meter = (cls, label, value, title) => !Number.isFinite(value) ? "" : `<span class="meter ${cls}" title="${esc(title)}"><span class="m-label">${label}</span>`
     + `<span class="m-bar"><i style="width:${p(value)}"></i></span><span class="m-num">${p(value)}</span></span>`;
   const r = u.reading, resets = r.five_resets && r.five_resets * 1000 > Date.now() ? ` · resets ${whenText(r.five_resets)}` : "";
   return meter(u.five_hour >= 0.8 ? "high" : "", "5h", u.five_hour, `5-hour window: ${p(u.five_hour)} used${resets}`)
@@ -413,13 +414,13 @@ async function loadBoard() {
   try { b = await api("/api/board"); } catch (e) { $("#usage").textContent = "Can't reach idle-code: " + e.message; return; }
   if (n <= staleUpTo) return;                // asked for before Stop or an edit, which are already on screen
   board = b;
-  $("#usage").innerHTML = usageMeters(board.usage);
   // idle-code restarted onto a new version: load it, unless I'm in the middle of writing something.
   if (version && board.version !== version && !drafting()) {
     location.reload();
     return;
   }
   version ??= board.version;
+  $("#usage").innerHTML = usageMeters(board.usage);
   render();
 }
 

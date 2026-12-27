@@ -510,6 +510,9 @@ the right. The address says what's open (`#/project/id`), so the phone's back bu
   tables, quotes, links). Selecting a passage and **Quote in reply** puts it in the message box as a `>` quote.
 - Phone: the two lists stacked; tapping one opens its chat full screen with a back arrow.
 - Dark or light follows the system.
+- A new version: an open page loads it by itself once idle-code has restarted (not while I'm writing something). The page's
+  code is served as it was when the running version started, at an address with its hash, so a cache or a deploy waiting
+  for its restart can't mix two versions.
 - The review list (§8), as a dialog.
 
 ## 13. Tools

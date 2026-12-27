@@ -2,12 +2,13 @@
 https://idle.lachlanrush.com, a Cloudflare Tunnel to the Tailscale address that needs my certificate (SPEC.md §11)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -86,9 +87,30 @@ def create_app(engine: Engine) -> FastAPI:
     async def read_files(files: list[UploadFile] | None) -> list[tuple[str, bytes]]:
         return [(f.filename or "file", await f.read()) for f in (files or []) if f.filename]
 
+    # The page's own code, as it was when this version started: a deploy changes the files some time before the restart,
+    # and a new page can't read the old version's figures (or the other way round: NaN in the meters, #136). Each file's
+    # address carries its content's hash, so no cache (the browser's, Cloudflare's) can pair an old one with a new page.
+    html = (STATIC / "index.html").read_text()
+    code = {name: (STATIC / name).read_bytes() for name in ("app.js", "style.css")}
+    hashes = {name: hashlib.sha256(body).hexdigest()[:12] for name, body in code.items()}
+    for name, h in hashes.items():
+        html = html.replace(f'"/static/{name}"', f'"/static/{name}?v={h}"')
+
     @app.get("/")
     def index():
-        return FileResponse(STATIC / "index.html")
+        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+
+    def page_code(name: str, kind: str, v: str) -> Response:
+        keep = "public, max-age=31536000, immutable" if v == hashes[name] else "no-store"
+        return Response(code[name], media_type=kind, headers={"Cache-Control": keep})
+
+    @app.get("/static/app.js")
+    def app_js(v: str = ""):
+        return page_code("app.js", "text/javascript", v)
+
+    @app.get("/static/style.css")
+    def style_css(v: str = ""):
+        return page_code("style.css", "text/css", v)
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
