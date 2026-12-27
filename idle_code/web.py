@@ -95,10 +95,12 @@ def create_app(engine: Engine) -> FastAPI:
     hashes = {name: hashlib.sha256(body).hexdigest()[:12] for name, body in code.items()}
     for name, h in hashes.items():
         html = html.replace(f'"/static/{name}"', f'"/static/{name}?v={h}"')
+    html = html.replace("<html ", f'<html data-version="{VERSION}" ', 1)     # an open page loads a newer version by itself
 
     @app.get("/")
     def index():
-        return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
+        # no-store: the phone's app reopens its last page from its cache, however old, if it's allowed to keep it
+        return HTMLResponse(html, headers={"Cache-Control": "no-store"})
 
     def page_code(name: str, kind: str, v: str) -> Response:
         keep = "public, max-age=31536000, immutable" if v == hashes[name] else "no-store"

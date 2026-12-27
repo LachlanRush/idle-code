@@ -298,7 +298,9 @@ def test_page_code_is_one_version(setup, tmp_path, monkeypatch):
     c = TestClient(web.create_app(e))
     old = (static / "app.js").read_text()
     urls = lambda c: re.findall(r'"(/static/(?:app\.js|style\.css)\?v=\w+)"', c.get("/").text)
-    assert len(urls(c)) == 2 and c.get("/").headers["cache-control"] == "no-cache"
+    assert len(urls(c)) == 2 and c.get("/").headers["cache-control"] == "no-store"
+    assert f'<html data-version="{web.VERSION}" ' in c.get("/").text     # the page knows which version it is
+    assert c.get("/api/board").json()["version"] == web.VERSION
     css, js = urls(c)
     (static / "app.js").write_text("// new")
     assert urls(c) == [css, js] and c.get(js).text == old and "immutable" in c.get(js).headers["cache-control"]

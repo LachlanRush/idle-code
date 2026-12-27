@@ -37,7 +37,14 @@ const I = {
 
 let board = null;
 let toBottom = false;       // after I send something: show the end of the chat, where it went
-const drafts = {};          // message box text, by thread id or "new:<project>"
+// Not sent yet, kept while this tab (or the app) is open, through a reload too: {drafts, toolPick, planPick}.
+const session = (() => { try { return sessionStorage; } catch { return null; } })();
+const unsent = (() => { try { return JSON.parse(session.getItem("unsent")) || {}; } catch { return {}; } })();
+function keepUnsent() {
+  try { session.setItem("unsent", JSON.stringify({drafts, toolPick, planPick: [...planPick]})); } catch { /* no storage: as before */ }
+}
+const drafts = unsent.drafts || {};     // message box text, by thread id or "new:<project>"
+let typedAt = 0;            // when I last typed in the message box
 const notices = {};         // a line above a chat's message box for a while, by thread id (e.g. "Reported")
 let editing = null;         // {id, text}: one of my messages being edited, in place
 let loads = 0, staleUpTo = 0; // board loads started; ones up to staleUpTo began before something I did: ignored
@@ -210,7 +217,7 @@ function stageLine(t) {
   const steps = tool.stages.map((s, i) => `<span class="${i < t.stage ? "done" : i === t.stage ? "now" : ""}">${esc(s.name)}</span>`).join(`<span class="sep">›</span>`);
   return `<div class="stage-line">${I.spark}<b>${esc(tool.label)}</b><span class="steps">${steps}</span></div>`;
 }
-const toolPick = {};          // a new ticket's tool, picked in the + menu, by draft key
+const toolPick = unsent.toolPick || {};   // a new ticket's tool, picked in the + menu, by draft key
 function syncToolPick(dk) {
   const form = $(`#dock form[data-draft="${CSS.escape(dk)}"]`);
   if (!form) return;
@@ -300,7 +307,7 @@ function renderDock(p, t) {
 
 // Plan or Build. Open tickets keep theirs on the server. A waiting ticket is Build until I pick Plan here; sending then
 // takes it off the queue and back to Open (with a message: answered straight away).
-const planPick = new Set();   // waiting tickets I've switched to Plan, not yet sent
+const planPick = new Set(unsent.planPick);   // waiting tickets I've switched to Plan, not yet sent
 function modeOf(t) {
   if (!t) return "new";
   if (isOpen(t)) return t.mode === "ask" ? "ask" : "build";
@@ -405,21 +412,31 @@ function usageMeters(u) {
     + meter(u.today_used >= 0.8 ? "high" : "", "Today", u.today_used,
       `Week at ${p(u.week_used)}, may go to ${p(u.week_line)} today`);
 }
-let version = null;
-const drafting = () => [...document.querySelectorAll("textarea, input[type=text]")].some((t) => t.value.trim())
-  || [...document.querySelectorAll("input[type=file]")].some((f) => f.files.length);
+// The version this page came from (the server writes it in), so one opened from an old saved copy knows it's old (#136).
+const version = document.documentElement.dataset.version;
+// In the middle of something a reload would spoil: a dialog open, a message being edited, sent or dragged, files picked,
+// or the message box typed in within the last minute. Text left in a message box doesn't count: it's kept (unsent).
+const midway = () => !!document.querySelector(".sheet:not([hidden])") || !!editing || !!drag
+  || !!$("#dock form")?.dataset.busy || !!$("#dock input[type=file]")?.files.length
+  || (Date.now() - typedAt < 60000 && !!$("#dock textarea")?.value.trim());
+// Loads the page again if idle-code now runs another version: once per version, so it can't go round in circles.
+function reloadIfOld() {
+  if (!version || !board.version || board.version === version || midway()) return false;
+  try {
+    if (session.getItem("reloaded-for") === board.version) return false;
+    session.setItem("reloaded-for", board.version);
+  } catch { return false; }
+  keepUnsent();
+  location.reload();
+  return true;
+}
 async function loadBoard() {
   const n = ++loads;
   let b;
   try { b = await api("/api/board"); } catch (e) { $("#usage").textContent = "Can't reach idle-code: " + e.message; return; }
   if (n <= staleUpTo) return;                // asked for before Stop or an edit, which are already on screen
   board = b;
-  // idle-code restarted onto a new version: load it, unless I'm in the middle of writing something.
-  if (version && board.version !== version && !drafting()) {
-    location.reload();
-    return;
-  }
-  version ??= board.version;
+  if (reloadIfOld()) return;
   $("#usage").innerHTML = usageMeters(board.usage);
   render();
 }
@@ -1178,6 +1195,7 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("input", (e) => {
   const ta = e.target;
   if (ta.tagName !== "TEXTAREA" || !ta.closest("#dock")) return;
+  typedAt = Date.now();
   drafts[ta.closest("form").dataset.draft] = ta.value;
   grow(ta);
   const {sel} = where(), p = board?.projects.find((q) => q.slug === where().slug);
@@ -1354,6 +1372,8 @@ document.addEventListener("change", (e) => {
 
 addEventListener("hashchange", render);
 document.addEventListener("visibilitychange", render);   // a reply that came while the page was hidden is read on return
+addEventListener("pagehide", keepUnsent);
+document.addEventListener("visibilitychange", () => { if (document.hidden) keepUnsent(); });
 loadBoard();
 // Every 10 s; every 2 s while something is being answered or sorted, so Plan mode feels like a chat.
 let lastPoll = 0;
