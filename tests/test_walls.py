@@ -1,6 +1,7 @@
 """The walls and idle-code's reach beyond its own folder (SPEC.md §11): mounts, the helper, commits in other projects,
 proposed wall changes, and scripts/deploy.sh's check."""
 import shutil
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -424,3 +425,69 @@ def test_only_portfolio_gets_my_folders_and_read_only(folders, tmp_path):
         assert "type=tmpfs,target=/folders/Projects/app/Secrets" in a
         assert not any("not-there" in x for x in a)
     assert not any("/folders" in x for x in args("mine") + args("portfolio", "idle-pf-triage-1"))
+
+
+# --- a project's own saved data, copied for its runs (walls.SAVED_DATA) ---
+
+@pytest.fixture
+def saved(tmp_path, monkeypatch):
+    if not hasattr(walls, "SAVED_DATA"):
+        pytest.skip("its change to the walls isn't applied")
+    src = tmp_path / "share" / "goals.db"
+    src.parent.mkdir()
+    live = sqlite3.connect(src, isolation_level=None)      # as the app has it: open, with its newest rows in the -wal
+    live.execute("PRAGMA journal_mode=WAL")
+    live.execute("CREATE TABLE items (title TEXT)")
+    live.execute("INSERT INTO items VALUES ('Table 7')")
+    monkeypatch.setattr(walls, "SAVED_DATA", {"goals": str(src)})
+    monkeypatch.setattr(claude, "token", lambda cfg: "t")
+    cfg = config.load(config.REPO / "config.example.toml")
+    seen = {}
+
+    class FakeDocker:
+        returncode = 0
+
+        def __init__(self, cmd, stdout, **kw):
+            run_dir = Path(next(a for a in cmd if a.endswith(":/idle:ro"))[:-len(":/idle:ro")])
+            seen.update(files=sorted(f.name for f in run_dir.iterdir()), system=(run_dir / "system.md").read_text(),
+                        reachable=any(str(src.parent) in a for a in cmd), rows=None)
+            if (run_dir / "saved.db").exists():
+                c = sqlite3.connect(f"file:{run_dir / 'saved.db'}?mode=ro&immutable=1", uri=True)
+                seen["rows"] = c.execute("SELECT title FROM items").fetchall()
+                c.close()
+            stdout.write('{"type": "result", "subtype": "success", "is_error": false, "result": "ok"}\n')
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr(claude.subprocess, "Popen", FakeDocker)
+
+    def run(slug, kind):
+        p = config.Project(slug=slug, short="x", path=tmp_path, network="none")
+        assert claude.run(cfg, p, kind=kind, prompt="hi", system="sys", model="opus", readonly=kind != "build",
+                          log_path=tmp_path / "run.jsonl").ok
+        return dict(seen)
+    yield run, src
+    live.close()
+
+
+def test_goals_runs_get_a_copy_of_its_saved_data(saved):
+    run, src = saved
+    for kind in ("ask", "build"):
+        got = run("goals", kind)
+        assert got["files"] == ["prompt.md", "saved.db", "system.md"] and got["rows"] == [("Table 7",)]
+        assert "/idle/saved.db" in got["system"] and not got["reachable"]       # the copy only, never the app's own file
+    for slug, kind in (("goals", "triage"), ("music-hunter", "ask")):
+        got = run(slug, kind)
+        assert got["files"] == ["prompt.md", "system.md"] and "saved.db" not in got["system"]
+
+
+def test_a_run_goes_ahead_without_saved_data_it_cannot_copy(saved, monkeypatch, tmp_path):
+    run, src = saved
+    broken = tmp_path / "broken.db"
+    broken.write_text("not a database, " * 100)
+    for path in (broken, tmp_path / "not-there.db"):
+        monkeypatch.setattr(walls, "SAVED_DATA", {"goals": str(path)})
+        got = run("goals", "ask")
+        assert got["files"] == ["prompt.md", "system.md"] and "saved.db" not in got["system"]
+    assert not (tmp_path / "not-there.db").exists()

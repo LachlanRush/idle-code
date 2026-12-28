@@ -153,7 +153,7 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
 - **idle-code's own runs can look up any chat.** For runs on idle-code itself (the `[server] reports` project), each
   run starts with a copy of every project's threads, messages, commits and runs at `/idle/chats.db` (read-only, in
   the run's existing `/idle` folder; no new mount). Claude is told it's there and looks things up only when a chat or
-  report needs it. Other projects' runs get nothing of the kind.
+  report needs it. Other projects' runs get nothing of the kind (goals gets its own app's data: §11).
 - **When it finishes,** Claude gives its reply, any review point, and whether it finished or needs my decision (then its
   work so far is stashed until I answer). If it changed files, idle-code:
   1. commits the thread's changes on `dev` as one commit, message `#<thread> <title>`;
@@ -371,6 +371,13 @@ employer's code included. It has no GitHub token.
 - Not hidden: a secret written in any other file, or committed to a repo in the past. Its containers have open internet.
 - The project, the folders and the names are in `idle_code/walls.py` (`FOLDER_READERS`, `SECRET_FILES`), so they only
   change with Apply.
+
+**goals sees its own saved data** (decided 2026-12-28, #177): the app keeps its database outside its folder
+(`~/.local/share/goals`), so its chats couldn't say what's on today or what was done before. Its Plan answers and builds
+(not sorting) now start with a copy of it at `/idle/saved.db`, taken as the run starts; the app's own file is only read,
+and never reachable from the container. No other project's runs get it.
+- The project and the file are in `idle_code/walls.py` (`SAVED_DATA`), so they only change with Apply.
+- Left over: it's my learning goals, answers and progress, in a container with open internet.
 
 **The walls** (`idle_code/walls.py`, `idle_code/helper.py`, `scripts/`, `setup/`, `projects/`): what any container is
 given (the `docker run` arguments), what the helper does, the firewall, and every command idle-code runs for a
