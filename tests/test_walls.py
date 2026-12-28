@@ -345,3 +345,82 @@ def test_the_worker_and_its_packages_run_in_the_projects_container(setup, monkey
     assert f"{other}/.git:/work/.git:ro" in args and "--env-file" not in args
     assert "idle-mh-svc-venv:/home/claude/venv" in args and args[-1].endswith("music-hunter worker")
     assert "uv sync" in args[-1]
+
+
+# --- folders of mine that portfolio may read (walls.FOLDER_READERS) ---
+
+@pytest.fixture
+def folders(tmp_path, monkeypatch):
+    if not hasattr(walls, "shared_folders"):
+        pytest.skip("its change to the walls isn't applied")
+    root = tmp_path / "Projects"
+    for f in (".env", "app/.env.local", "app/.env.example", "app/deep/er/still/prod.env", "app/main.tf",
+              "app/terraform.tfstate.backup", "app/live.tfvars", "app/Secrets/key.txt", "app/env.py", "app/plan.md",
+              "app/odd:na,me/server.pem", "app/build/id_ed25519", "app/appsettings.Production.json",
+              "app/node_modules/x/cert.pem", "mine/data/options.yaml"):
+        (root / f).parent.mkdir(parents=True, exist_ok=True)
+        (root / f).write_text("x")
+    cfg = config.load(config.REPO / "config.example.toml")
+    cfg.projects = {
+        "portfolio": config.Project(slug="portfolio", short="pf", path=root / "app", network="none"),
+        "mine": config.Project(slug="mine", short="mi", path=root / "mine", network="none",
+                               hide_files=["data/options.yaml", "not-there"]),
+    }
+    monkeypatch.setattr(walls, "FOLDER_READERS", {"portfolio": (str(root), str(tmp_path / "not-there"))})
+    return cfg, root
+
+
+def hidden_in(cfg, root):
+    files, dirs = walls.secrets_in(root, cfg)
+    return {str(f.relative_to(root)) for f in files}, {str(d.relative_to(root)) for d in dirs}
+
+
+def test_secrets_in_my_folders_are_hidden(folders):
+    cfg, root = folders
+    files, dirs = hidden_in(cfg, root)
+    assert files == {".env", "app/.env.local", "app/deep/er/still/prod.env", "app/terraform.tfstate.backup",
+                     "app/live.tfvars", "app/odd:na,me/server.pem", "app/build/id_ed25519",
+                     "app/appsettings.Production.json", "mine/data/options.yaml"}
+    assert dirs == {"app/Secrets"}
+
+
+def test_a_secret_behind_a_link_and_a_login_in_git_are_hidden(folders):
+    cfg, root = folders
+    (root / "app" / "real-settings").write_text("x")
+    (root / "mine" / ".env").symlink_to("../app/real-settings")
+    (root / "mine" / ".env.gone").symlink_to("/no/such/file")
+    for name, url in (("login", "https://me:hunter2@example.com/r.git"), ("plain", "https://org@dev.azure.com/org/r")):
+        sh(root, "git", "init", "-q", name)
+        sh(root / name, "git", "remote", "add", "origin", url)
+    files, _ = hidden_in(cfg, root)
+    assert "app/real-settings" in files and "mine/.env.gone" not in files and "mine/.env" not in files
+    assert "login/.git/config" in files and "plain/.git/config" not in files
+
+
+def test_too_many_secrets_or_an_unreadable_folder_hides_all_of_it(folders, monkeypatch):
+    cfg, root = folders
+    monkeypatch.setattr(walls, "HIDDEN_MAX", 5)
+    files, dirs = hidden_in(cfg, root)
+    assert dirs == {"app"} and files == {".env", "mine/data/options.yaml"}
+    walk = walls.os.walk
+
+    def refused(top, onerror):
+        onerror(PermissionError(13, "no", str(root / "mine")))
+        return walk(top)
+    monkeypatch.setattr(walls.os, "walk", refused)
+    assert "mine" in hidden_in(cfg, root)[1]
+
+
+def test_only_portfolio_gets_my_folders_and_read_only(folders, tmp_path):
+    cfg, root = folders
+
+    def args(slug, name="idle-pf-ask-1", readonly=True):
+        return walls.docker_args(cfg, cfg.projects[slug], name, "img", tmp_path, readonly=readonly, hardware=False,
+                                 attachments=None)
+    for a in (args("portfolio"), args("portfolio", "idle-pf-build-1", readonly=False)):
+        assert f"type=bind,source={root},target=/folders/Projects,readonly" in a
+        assert "type=bind,source=/dev/null,target=/folders/Projects/.env,readonly" in a
+        assert 'type=bind,source=/dev/null,"target=/folders/Projects/app/odd:na,me/server.pem",readonly' in a
+        assert "type=tmpfs,target=/folders/Projects/app/Secrets" in a
+        assert not any("not-there" in x for x in a)
+    assert not any("/folders" in x for x in args("mine") + args("portfolio", "idle-pf-triage-1"))

@@ -356,6 +356,17 @@ projects' runs) also gets, still inside its container:
   `pi restart`, `pi app`, snapshot), put a stuck thread back in the queue, and lodge a ticket. idle-code runs these
   on the PC with its own secrets: the container never sees them. The lists are in `projects/<slug>/commands.toml`.
 
+**portfolio reads my folders** (decided 2026-12-28): its Plan answers and builds (not sorting) get `~/Projects`,
+`~/TomorrowLabs` and `~/University` at `/folders/<name>`, read-only, to find and describe what I've worked on, my
+employer's code included. It has no GitHub token.
+- Its CLAUDE.md says to look only when I ask, and where I say. That's an instruction: the folders are there in every run.
+- Hidden at the start of each run, by name: `.env` files, `secrets/` folders, keys and certificates, Terraform state and
+  variable files, `appsettings*.json` and the like, plus what each of my projects hides from its own runs, and a repo's
+  `.git/config` if there's a login in it. A folder that can't be searched is hidden whole.
+- Not hidden: a secret written in any other file, or committed to a repo in the past. Its containers have open internet.
+- The project, the folders and the names are in `idle_code/walls.py` (`FOLDER_READERS`, `SECRET_FILES`), so they only
+  change with Apply.
+
 **The walls** (`idle_code/walls.py`, `idle_code/helper.py`, `scripts/`, `setup/`, `projects/`): what any container is
 given (the `docker run` arguments), what the helper does, the firewall, and every command idle-code runs for a
 project.
