@@ -119,12 +119,13 @@ def create_app(engine: Engine) -> FastAPI:
     @app.get("/api/board")
     def board():
         order = [s for s in db.project_order(cfg.reports) if s in cfg.projects]
-        open_threads = db.threads("state NOT IN ('done', 'merged')")
+        # What's on the board, and what was finished or closed in the last 24 hours (Complete).
+        shown = db.threads("state NOT IN ('done', 'merged') OR (state = 'done' AND done_at > ?)", (db.now() - 86400,))
         review = engine.review_items()
         cols = []
         for slug in order:
-            pending, answered = [], []
-            for t in [t for t in open_threads if t["project"] == slug]:
+            pending, answered, complete = [], [], []
+            for t in [t for t in shown if t["project"] == slug]:
                 msgs = db.messages(t["id"])
                 can_edit = editable(t, msgs)
                 item = {**{k: t[k] for k in ("id", "title", "ask", "mode", "state", "now", "resume", "created_at", "updated_at",
@@ -147,12 +148,17 @@ def create_app(engine: Engine) -> FastAPI:
                                       "editable": m["id"] in can_edit} for m in msgs]}
                 # A new ticket is read in Open (most become chats); one submitted for build is checked in Queued,
                 # and bounces back to Open if there isn't enough to go on.
+                if t["state"] == "done":
+                    item["key"] = -t["done_at"]
+                    complete.append(item)
+                    continue
                 item["key"] = (db.sort_key(t), t["id"])
                 (answered if db.which_list(t["state"], t["title"]) == "open" else pending).append(item)
             # Queued: in the order they're built (a running one, then one that was cut off, first).
             pending.sort(key=lambda i: (i["state"] != "building", not i["resume"], i.pop("key")))
             answered.sort(key=lambda i: i.pop("key"))
-            cols.append({"slug": slug, "pending": pending, "answered": answered,
+            complete.sort(key=lambda i: i.pop("key"))          # the latest first
+            cols.append({"slug": slug, "pending": pending, "answered": answered, "complete": complete,
                          "review": sum(1 for t in review if t["project"] == slug)})
         return {"projects": cols, "usage": budget.status(cfg), "status": engine.status, "version": VERSION,
                 "reports": cfg.reports if cfg.reports in cfg.projects else None, "login": engine.login_status(),

@@ -446,7 +446,7 @@ sign-in cookie (`~/Projects/lachlanrush-gate`), except certificate-only ones lik
 
 ## 12. Page
 
-Two panes, like a chat app: the lists on the left (Open, then Queued under it, scrolling together), the chat on
+Two panes, like a chat app: the lists on the left (Open, then Queued and Complete under it, scrolling together), the chat on
 the right. The address says what's open (`#/project/id`), so the phone's back button works.
 
 - Top bar: the brand, which opens idle-code itself (with its dot, highlighted while open), a tab per other project, in my
@@ -516,7 +516,10 @@ the right. The address says what's open (`#/project/id`), so the phone's back bu
   follows, if one is running). Plan + send takes it off the queue and back to Open: with words, or if Claude never answered
   my last message, answered straight away; otherwise it just waits there for me. Not while it's running. A build that was cut off has its work
   parked until it's built again.
-- **Order**: both lists can be dragged into the order I like (press and hold on the phone; Alt+↑/↓ on a focused
+- **Complete** (left, under Queued): what was finished or closed (✕ too) in the last 24 hours, newest first. Collapsed
+  each time the page is opened, with its count; tapping the heading opens it. Its chats can be read, and sending a
+  message in one opens it again (Plan: answered; Build: checked, then queued). Not draggable.
+- **Order**: Open and Queued can be dragged into the order I like (press and hold on the phone; Alt+↑/↓ on a focused
   one). Queued is the order they're built in (one that's running, then one that was cut off, stay on top); a new one
   joins the end. Open is newest activity first, except the ones I dragged, which stay where I put them. A ticket
   that moves to the other list loses its place there.
@@ -525,7 +528,7 @@ the right. The address says what's open (`#/project/id`), so the phone's back bu
   this one bold), and when it's waiting on me, **Next: <stage> ›** above the message box. A document a run wrote is a
   chip under its reply; tapping it opens the **reader**: the document as it is now on dev, formatted (headings, lists,
   tables, quotes, links). Selecting a passage and **Quote in reply** puts it in the message box as a `>` quote.
-- Phone: the two lists stacked; tapping one opens its chat full screen with a back arrow.
+- Phone: the lists stacked; tapping one opens its chat full screen with a back arrow.
 - Dark or light follows the system.
 - A new version: an open page loads it by itself once idle-code has restarted (checked every 10 s
   while it's on screen), but not while I'm typing, a dialog is open, or a message is being edited or sent. Unsent

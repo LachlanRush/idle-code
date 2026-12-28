@@ -34,6 +34,7 @@ CREATE TABLE IF NOT EXISTS threads (
   position REAL,                    -- where I dragged it in its list (NULL: not dragged): see sort_key
   tool TEXT,                        -- a tool chat (tools/<tool>.md): worked through its stages
   stage INTEGER NOT NULL DEFAULT 0, -- the tool's stage it's at (0 = the first)
+  done_at REAL,                     -- when it was finished or closed (NULL: it isn't done): Complete on the page
   created_at REAL NOT NULL,
   updated_at REAL NOT NULL
 );
@@ -122,6 +123,12 @@ def init(projects: list[str]) -> None:
             c.execute("ALTER TABLE threads ADD COLUMN tool TEXT")
         if "stage" not in cols:
             c.execute("ALTER TABLE threads ADD COLUMN stage INTEGER NOT NULL DEFAULT 0")
+        if "done_at" not in cols:
+            # Ones already done: a review tick or release since then moved updated_at, so those go by their last message.
+            c.execute("ALTER TABLE threads ADD COLUMN done_at REAL")
+            c.execute("UPDATE threads SET done_at = CASE WHEN COALESCE(review_state, 'open') = 'open' THEN updated_at ELSE"
+                      " COALESCE((SELECT MAX(created_at) FROM messages WHERE thread_id = threads.id), updated_at) END"
+                      " WHERE state = 'done'")
         if "read_upto" not in cols:
             # Everything there already counts as read, so the board doesn't light up all at once.
             c.execute("ALTER TABLE threads ADD COLUMN read_upto INTEGER NOT NULL DEFAULT 0")
@@ -215,10 +222,12 @@ def update_thread(thread_id: int, **fields) -> None:
         return
     fields["updated_at"] = now()
     with connect() as c:
-        if "state" in fields and "position" not in fields:
-            old = c.execute("SELECT state, title FROM threads WHERE id = ?", (thread_id,)).fetchone()
-            to = which_list(fields["state"], fields.get("title", old["title"] if old else ""))
-            if old and to and to != which_list(old["state"], old["title"]):
+        old = c.execute("SELECT state, title FROM threads WHERE id = ?", (thread_id,)).fetchone()
+        if old and "state" in fields and (fields["state"] == "done") != (old["state"] == "done"):
+            fields["done_at"] = fields["updated_at"] if fields["state"] == "done" else None
+        if old and "state" in fields and "position" not in fields:
+            to = which_list(fields["state"], fields.get("title", old["title"]))
+            if to and to != which_list(old["state"], old["title"]):
                 # Into another list: the end of the queue, or the top of Open (where it'd be by updated_at).
                 fields["position"] = fields["updated_at"] if to == "queued" else None
         cols = ", ".join(f"{k} = ?" for k in fields)

@@ -1,5 +1,5 @@
 // idle code: two panes. On the left Open tickets (Claude is waiting on me), with Queued ones (being checked, waiting to
-// build, or running) under them; the selected chat on the right. A new ticket sits in Open while it's checked. The address says what's open: #/project[/id|/new].
+// build, or running) and Complete (done in the last 24 hours, collapsed) under them; the selected chat on the right. A new ticket sits in Open while it's checked. The address says what's open: #/project[/id|/new].
 // Sending: Enter sends (Build: for tonight; Run now on it after), Shift+Enter = new line.
 // Holding the send button in Build, or on a new ticket: built now, once it's checked (one already queued: straight away). Tab in the message box switches Plan/Build.
 // Ctrl+Enter does nothing.
@@ -49,6 +49,7 @@ let typedAt = 0;            // when I last typed in the message box
 const notices = {};         // a line above a chat's message box for a while, by thread id (e.g. "Reported")
 let editing = null;         // {id, text}: one of my messages being edited, in place
 let loads = 0, staleUpTo = 0; // board loads started; ones up to staleUpTo began before something I did: ignored
+let completeOpen = false;   // Complete is collapsed until I open it, each time the page is opened
 let seenOpen = new Set(), seenQueued = new Set();   // ids per column at the last render: one that changes column slides in
 
 async function api(path, opts = {}) {
@@ -131,9 +132,10 @@ const plain = (text) => String(text ?? "").replace(/^\s*(?:[-*•]|\d+[.)]) /gm,
 
 // Until it's named (by sorting, or a Plan chat's first answer): my own first words.
 const titleOf = (t) => t.title || plain(t.messages.find((m) => m.author === "me")?.text).split(" ").slice(0, 6).join(" ") || "New ticket";
-const isOpen = (t) => t.state === "waiting" || t.state === "discussing";
+const isDone = (t) => t.state === "done";
+const isOpen = (t) => t.state === "waiting" || t.state === "discussing" || isDone(t);   // done: writing in it opens it again
 const lastBy = (t, who) => [...t.messages].reverse().find((m) => m.author === who);
-function findThread(p, id) { return p && id != null ? [...p.answered, ...p.pending].find((t) => t.id === id) : null; }
+function findThread(p, id) { return p && id != null ? [...p.answered, ...p.pending, ...p.complete].find((t) => t.id === id) : null; }
 
 // ---------- the lists ----------
 // Being checked, answered or built: a pulsing blue dot (the word is only its tooltip). Held up by the usage limit
@@ -159,16 +161,16 @@ function tabDot(q) {
   const kind = all.some((t) => t.unread) ? "unread" : all.some(busyWord) ? "busy" : q.answered.length ? "open" : "";
   return kind ? `<span class="dot ${kind}"></span>` : "";
 }
-// One look for both columns: the title, then one or two lines. Open: what Claude is asking. Queued: what I asked.
+// One look for every list: the title, then one or two lines. Open and Complete: what Claude said. Queued: what I asked.
 function item(t, sel, arrived) {
   const open = isOpen(t);
   const sub = open ? plain(lastBy(t, "claude")?.text) || t.ask : t.ask || plain(lastBy(t, "me")?.text);
   const subLine = t.title || lastBy(t, "claude") ? sub : "";   // untitled, unanswered: the title is already my words
   const busy = busyWord(t);
   const canNow = !open && !t.now && t.state === "queued";
-  const canClose = t.state !== "building" && t.state !== "discussing";
-  // Running, or cut off part-way: it stays at the top of Queued, so it isn't dragged.
-  const fixed = t.state === "building" || (!open && t.resume);
+  const canClose = t.state !== "building" && t.state !== "discussing" && !isDone(t);
+  // Running, or cut off part-way: it stays at the top of Queued, so it isn't dragged. Nor is one in Complete.
+  const fixed = t.state === "building" || isDone(t) || (!open && t.resume);
   // The dot has its own spot on the right, halfway down, so ⚡ and ✕ (top right) never move it.
   const held = t.limit_until ? limitText(t) : t.login_hold ? LOGIN_TEXT : t.retry ? retryText(t) : "";
   const dot = busy ? `<span class="dot busy" title="${busy}"></span>`
@@ -346,7 +348,7 @@ function syncDock(t) {
   form.dataset.holdOnly = holdOnly ? "1" : "";
   send.classList.toggle("hold-only", holdOnly);
   send.disabled = stop || holdOnly ? false
-    : !text && (!t || sorting || (mode === "ask" && !waiting) || (mode === "build" && waiting));
+    : !text && (!t || sorting || isDone(t) || (mode === "ask" && !waiting) || (mode === "build" && waiting));
   sendTitle(form);
   if (hold && !canHold(send)) endHold();
   sendIcon(send);
@@ -504,6 +506,12 @@ function draw() {
   $("#wait-count").textContent = p.pending.length || "";
   $("#open-list").innerHTML = p.answered.map((x) => item(x, sel, seenQueued.has(x.id))).join("");
   $("#wait-list").innerHTML = p.pending.map((x) => item(x, sel, seenOpen.has(x.id))).join("");
+  const showDone = completeOpen && p.complete.length > 0;
+  $("#done-count").textContent = p.complete.length || "";
+  $("#done-head").disabled = !p.complete.length;
+  $("#done-head").setAttribute("aria-expanded", showDone);
+  $("#done-list").hidden = !showDone;
+  $("#done-list").innerHTML = showDone ? p.complete.map((x) => item(x, sel, seenOpen.has(x.id) || seenQueued.has(x.id))).join("") : "";
   seenOpen = new Set(p.answered.map((x) => x.id));
   seenQueued = new Set(p.pending.map((x) => x.id));
 
@@ -617,7 +625,7 @@ function markRead(t) {
   render();
 }
 
-// The selected ticket left the board: joined to another one (follow it there), or closed / finished (back to New).
+// The selected ticket left the board: joined to another one (follow it there), or done over a day ago (back to New).
 async function follow(slug, id) {
   let to = null;
   try { to = (await api(`/api/threads/${id}`)).thread.merged_into; } catch {}
@@ -1383,6 +1391,7 @@ document.addEventListener("click", async (e) => {
     return loadBoard();
   }
   if (el("[data-open]")) return go(slug, el("[data-open]").dataset.open);
+  if (el("#done-head")) { completeOpen = !completeOpen; return render(); }
   if (el("#new-btn")) return go(slug, "new");
   if (el("[data-back]")) return go(slug);
   if (el(".seg [data-mode]")) {

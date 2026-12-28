@@ -973,6 +973,44 @@ def test_build_sent_before_the_plan_answer_starts_needs_no_kill(setup, monkeypat
     assert db.messages(tid)[-1]["text"] == "build it with that"                          # no note: nothing was cut
 
 
+def test_complete_lists_the_last_24_hours(setup, monkeypatch):
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    e, repo, origin, script = setup
+    c = TestClient(web.create_app(e))
+    col = lambda: c.get("/api/board").json()["projects"][0]
+    ids = lambda k: [t["id"] for t in col()[k]]
+    a, b, w = [db.new_thread("demo", state="waiting", title=x) for x in "abw"]
+    start = db.now()
+    monkeypatch.setattr(db, "now", lambda: start)
+    e.close(a)
+    monkeypatch.setattr(db, "now", lambda: start + 3600)
+    e.close(b)
+    assert ids("complete") == [b, a] and ids("answered") == [w] and not ids("pending")
+
+    # A review tick later on doesn't make it newly complete.
+    monkeypatch.setattr(db, "now", lambda: start + 86400 + 60)
+    db.update_thread(a, review_state="passed")
+    assert ids("complete") == [b]
+
+    # Writing in one opens it again.
+    db.update_thread(b, mode="ask")
+    e.add_message(b, "one more thing")
+    assert not ids("complete") and b in ids("answered") and db.thread(b)["done_at"] is None
+
+
+def test_done_at_is_filled_in_for_an_older_database(setup):
+    tid = db.new_thread("demo", state="waiting", title="old")
+    db.add_message(tid, "claude", "Done.")
+    db.update_thread(tid, state="done")
+    said = db.messages(tid)[-1]["created_at"]
+    db.update_thread(tid, review_state="released")
+    with db.connect() as c:
+        c.execute("ALTER TABLE threads DROP COLUMN done_at")
+    db.init(["demo"])
+    assert db.thread(tid)["done_at"] == said
+
+
 def test_dragging_orders_both_lists_and_the_builds(setup, monkeypatch):
     from fastapi.testclient import TestClient
     from idle_code import web
