@@ -11,7 +11,11 @@ versions go under .commands-proposed/ in /work.
 """
 from __future__ import annotations
 
+import csv
 import hashlib
+import io
+import os
+import re
 import shutil
 import subprocess
 import tomllib
@@ -25,6 +29,21 @@ PROPOSALS = ".walls-proposed"           # in idle-code's folder: a run's propose
 COMMAND_PROPOSALS = ".commands-proposed"   # in any other project's folder: proposed new versions of its commands
 HELPER_PORT = 8781                      # the helper, on idle-code's container network's gateway (setup/firewall.nft)
 REFUSED = "walls: refused"              # scripts/deploy.sh's word for a commit it won't put live
+
+# Projects that may read folders of mine on this PC, in their Plan answers and builds: at /folders/<name>, read-only,
+# secrets hidden (shared_folders). portfolio: to find and describe what I've worked on, work included.
+FOLDER_READERS = {"portfolio": ("~/Projects", "~/TomorrowLabs", "~/University")}
+# What's hidden in them, by name (any case). A secret in any other file, or in a repo's history, isn't.
+SECRET_DIRS = {"secrets", ".secrets", ".ssh", ".aws", ".azure", ".kube", ".gnupg"}
+SECRET_FILES = re.compile(r"""(.*\.)?env(\..+)? | .*\.tfstate(\..+)? | .*\.tfvars(\.json)?
+    | .*\.(pem|key|p12|pfx|jks|keystore|ppk|kdbx) | id_(rsa|dsa|ecdsa|ed25519) | (.*\.)?kubeconfig(\..+)?
+    | \.(git-credentials|npmrc|netrc|pypirc|pgpass|htpasswd) | keystore\.properties | settings\.local\.json
+    | (credentials|service[-_]?account.*|client_secret.*)\.json | secrets?\.(ya?ml|json|toml|ini|properties)
+    | appsettings(\..+)?\.json""", re.X | re.I)
+NOT_SECRET = re.compile(r"\.(example|sample|template|dist|defaults?)$|^env$|^env\.(py|js|ts|d\.ts|mjs|cjs|sh)$", re.I)
+NO_SECRETS_IN = {"node_modules", ".venv", "venv", "site-packages", "__pycache__"}   # installed packages: not searched
+GIT_LOGIN = re.compile(r"://[^/\s:@]*:[^/\s@]+@|://[^/\s@]{30,}@|extraheader", re.I)   # a login in a repo's settings
+HIDDEN_MAX = 300                        # more secrets than this in one project there: all of it is hidden
 
 # Run first in every container: its volumes are created as root.
 CONTAINER_PREP = "sudo chown claude: /home/claude/.claude /home/claude/.cache /home/claude/venv 2>/dev/null; "
@@ -61,6 +80,8 @@ def docker_args(cfg: Config, p: Project, name: str, image: str, run_dir: Path, *
         args += ["-v", f"{REPO / 'projects' / p.slug}:/idle-commands:ro"]   # its commands: to read and propose from
     if attachments and attachments.is_dir():
         args += ["-v", f"{attachments}:/idle-attachments:ro"]
+    if f"-{p.short}-triage-" not in name:       # sorting a message doesn't need them
+        args += shared_folders(cfg, p)
     if admin is not None and p.slug == cfg.reports:
         for q in cfg.projects.values():
             if q.slug == p.slug or not q.path.is_dir():
@@ -85,6 +106,78 @@ def hidden(p: Project, dest: str) -> list[str]:
         if (p.path / d).is_dir():
             args += ["--mount", f"type=tmpfs,destination={dest}/{d}"]
     return args
+
+
+def mount(**fields: str) -> list[str]:
+    """--mount, for paths with a colon (which -v can't take) or a comma in them."""
+    out = io.StringIO()
+    csv.writer(out, lineterminator="").writerow([k if v == "" else f"{k}={v}" for k, v in fields.items()])
+    return ["--mount", out.getvalue()]
+
+
+def shared_folders(cfg: Config, p: Project) -> list[str]:
+    """FOLDER_READERS: each folder at /folders/<name>, read-only, with what secrets_in() finds hidden."""
+    args = []
+    for folder in FOLDER_READERS.get(p.slug, ()):
+        root = Path(folder).expanduser().resolve()
+        if not root.is_dir():
+            continue
+        dest = f"/folders/{Path(folder).name}"
+        files, dirs = secrets_in(root, cfg)
+        if root in dirs:                        # it can't be searched, so it isn't shared
+            continue
+        args += mount(type="bind", source=str(root), target=dest, readonly="")
+        for d in sorted(dirs):
+            args += mount(type="tmpfs", target=f"{dest}/{d.relative_to(root)}")
+        for f in sorted(files):
+            args += mount(type="bind", source="/dev/null", target=f"{dest}/{f.relative_to(root)}", readonly="")
+    return args
+
+
+def secrets_in(root: Path, cfg: Config) -> tuple[set[Path], set[Path]]:
+    """The files and folders below root to hide: secrets by their name, what each of my projects hides from its own
+    runs, git settings with a login in them, and any folder that can't be searched."""
+    files: set[Path] = set()
+    dirs: set[Path] = set()
+
+    def hide(x: Path) -> None:
+        try:
+            real = x.resolve(strict=True)       # a link: what it leads to, if that's shared too (else it's broken there)
+        except (OSError, RuntimeError):
+            return
+        if real != root and root in real.parents:
+            (dirs if real.is_dir() else files).add(real)
+
+    for q in cfg.projects.values():
+        for name in (*q.hide_files, *q.hide_dirs):
+            hide(q.path / name)
+    for here, subs, names in os.walk(root, onerror=lambda e: dirs.add(Path(e.filename))):
+        d = Path(here)
+        if "HEAD" in names and "config" in names and "objects" in subs:      # a repo's git folder
+            try:
+                login = GIT_LOGIN.search((d / "config").read_text(errors="replace"))
+            except OSError:
+                login = True
+            if login:
+                hide(d / "config")
+            subs[:] = [s for s in subs if s == "modules"]                    # its submodules' git folders
+            continue
+        for s in subs:
+            if s.lower() in SECRET_DIRS:
+                hide(d / s)
+        subs[:] = [s for s in subs if s.lower() not in SECRET_DIRS and s not in NO_SECRETS_IN]
+        for f in names:
+            if SECRET_FILES.fullmatch(f) and not NOT_SECRET.search(f):
+                hide(d / f)
+
+    count: dict[Path, int] = {}
+    for x in files | dirs:
+        if x != root:
+            top = root / x.relative_to(root).parts[0]
+            count[top] = count.get(top, 0) + 1
+    dirs |= {top for top, n in count.items() if n > HIDDEN_MAX}
+    dirs = {d for d in dirs if not any(up in dirs for up in d.parents)}
+    return {f for f in files if not any(up in dirs for up in f.parents)}, dirs
 
 
 # --- a project's commands (projects/<slug>/commands.toml) -----------------------------------------------------------
