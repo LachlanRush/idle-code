@@ -1585,3 +1585,34 @@ def test_work_put_aside_that_clashes_comes_back_with_markers(setup):
     t = db.thread(a)
     assert t["state"] == "waiting" and t["stashed"] == 1      # put aside again, despite the earlier clash
     assert sh(repo, "git", "stash", "list").count("idle-thread") == 1
+
+
+def test_board_says_what_a_run_is_doing(setup):
+    """While a run is going, the board has how long it's been and its current step; nothing once it's over. A Plan
+    answer has no time limit, only a check that it isn't hung."""
+    import json
+    from fastapi.testclient import TestClient
+    from idle_code import web
+    e, repo, origin, script = setup
+    c = TestClient(web.create_app(e))
+    tid = db.new_thread("demo", "discussing", "Songs")
+    db.add_message(tid, "me", "how many songs?")
+    doing = lambda: next(t["doing"] for t in c.get("/api/board").json()["projects"][0]["answered"] if t["id"] == tid)
+    assert doing() is None
+    seen = {}
+    for old in (config.DATA_DIR / "logs").glob("run-*.jsonl"):       # from other tests, whose run numbers were the same
+        old.unlink()
+
+    def during(kw):
+        seen.update(kw)
+        seen["before"] = doing()
+        kw["log_path"].parent.mkdir(parents=True, exist_ok=True)
+        kw["log_path"].write_text(json.dumps({"type": "assistant", "message": {"content": [
+            {"type": "tool_use", "id": "a", "name": "Bash", "input": {"description": "Count the songs"}}]}}) + "\n")
+        seen["during"] = doing()
+
+    script.append({"kind": "ask", "data": {"reply": "Twelve."}, "kw": during})
+    e.chat_step()
+    assert seen["before"] == {"for_s": 0, "step": ""} and seen["during"] == {"for_s": 0, "step": "Count the songs"}
+    assert seen.get("timeout_s") is None and seen["stall_s"] == 900
+    assert doing() is None and e.doing == {}

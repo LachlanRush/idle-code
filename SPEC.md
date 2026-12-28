@@ -122,6 +122,11 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
   check or for a build to finish; they run alongside. Sorting, checks (Build on a chat) and Plan answers each start
   straight away, alongside each other too: only one at a time per thread. Their replies are about 100–150 words,
   longer only when really needed; a plan in one is the approach and the decisions for me, with the detail left in Claude's plan file.
+- While a run is going, the page shows how long it's been and what Claude is doing right now (its own description of
+  the command it's running, from the run's log), on one line that replaces itself: "Thinking… 14 min · Searching the
+  web". Checking and Running show it too.
+- A Plan answer has no time limit: it can take its time. It's only stopped when it's hung, with nothing new in its log
+  for 15 minutes and no background job it's waiting for. Sorting (15 minutes) and builds (§7) keep their limits.
 - A reply in a thread resumes the same Claude session, in either mode. A Plan answer carries it on in a copy
   (`--fork-session`), adopted only when the answer finishes, so the session from before each answer stays as it was.
 - **Stop** (the send button, while it's Thinking, Checking or Running and the box is empty) kills the run's container.

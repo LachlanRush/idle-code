@@ -132,6 +132,7 @@ def create_app(engine: Engine) -> FastAPI:
                                              "tool", "stage")},
                         "next_stage": upcoming_stage(t),           # a tool chat: the stage Next goes to (None: none)
                         "running": t["id"] in engine.running,      # a run is going on it
+                        "doing": engine.doing_now(t),              # that run: {for_s, step}, the step being what it's at now
                         "can_stop": engine.can_stop(t),            # Stop works on it (running, or waiting to retry)
                         "limit_until": engine.held_until(t),       # held up by the usage limit until then (0: no)
                         "login_hold": engine.held_by_login(t),     # held up until the Claude login is renewed

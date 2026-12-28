@@ -200,6 +200,8 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .body code, .prose code { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: .86em; background: var(--hover);
   border: 1px solid var(--line); padding: 1px 5px; border-radius: 5px; }
 .thinking { display: flex; align-items: center; gap: 10px; color: var(--dim); font-size: 14px; }
+/* What it's doing now: always one line, cut short when it doesn't fit. */
+.doing { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .thinking.limit svg { width: 17px; height: 17px; color: var(--brand); }
 /* Thinking: the logo's blue hourglass, held, then turned over, like someone flipping it. */
 .spark { font-size: 18px; line-height: 1; display: inline-block; flex: none; width: .75em; height: 1em; vertical-align: -.15em;

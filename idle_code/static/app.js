@@ -141,6 +141,13 @@ function findThread(p, id) { return p && id != null ? [...p.answered, ...p.pendi
 // Being checked, answered or built: a pulsing blue dot (the word is only its tooltip). Held up by the usage limit
 // isn't busy: nothing's being done for it until the limit resets.
 const busyWord = (t) => t.limit_until || t.login_hold || t.retry ? "" : t.state === "building" ? "Running" : t.state === "discussing" ? "Thinking" : t.state === "triage" ? "Checking" : "";
+// What the run on it is doing, on one line that replaces itself: "Thinking… 14 min · Searching the web".
+function doingText(t, word) {
+  const min = Math.floor((t.doing?.for_s || 0) / 60);
+  const time = min >= 60 ? `${Math.floor(min / 60)} h ${min % 60} min` : min ? `${min} min` : "";
+  return [word, [time, t.doing?.step].filter(Boolean).join(" · ")].filter(Boolean).join(" ");
+}
+const thinkingWord = (t) => t.state === "discussing" ? "Thinking…" : t.now ? "Checking, then building…" : "Checking…";
 // When the limit resets: "7:21 pm", or "Sat 2:01 pm" when that's not today.
 function whenText(at) {
   const d = new Date(at * 1000), time = d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" });
@@ -261,12 +268,13 @@ function renderThread(p, t) {
     const tail = t.limit_until && chatting ? `<div class="thinking limit">${I.pause}${esc(limitText(t))}</div>`
       : t.login_hold && chatting ? `<div class="thinking limit">${I.pause}${LOGIN_TEXT}${renewLink}</div>`
       : t.retry ? `<div class="thinking limit">${I.pause}<span>${esc(retryText(t))}</span></div>`
-      : t.state === "discussing" ? `<div class="thinking">${GLASS}Thinking…</div>`
-      : t.state === "triage" ? `<div class="thinking">${GLASS}${t.now ? "Checking, then building…" : "Checking…"}</div>` : "";
+      : chatting ? `<div class="thinking">${GLASS}<span class="doing"></span></div>` : "";
     msgs.innerHTML = `<div class="messages-inner">${stageLine(t)}${t.messages.map((m) => message(m, p.slug, sameThread && m.id > +prevLast)).join("")}${tail}</div>`;
     msgs.dataset.sig = sig;
     scroll = !sameThread || atBottom || toBottom;
   }
+  const doing = $(".thinking .doing", msgs), text = doing && doingText(t, thinkingWord(t));
+  if (doing && doing.textContent !== text) doing.textContent = doing.title = text;   // on its own: the chat isn't redrawn
   renderDock(p, t);
   if (scroll) msgs.scrollTop = msgs.scrollHeight;   // after the message box settles, which can change the chat's height
   const box = editing && $(".edit-box textarea", msgs);
@@ -355,7 +363,7 @@ function syncDock(t) {
   const status = $(".dock-status", dock);
   status.innerHTML = t && notices[t.id] ? notices[t.id] : !waiting ? nextStage(t) : t.limit_until ? `${I.pause}${esc(limitText(t))}`
     : t.login_hold ? `${I.pause}${LOGIN_TEXT}${renewLink}`
-    : t.state === "building" ? `${GLASS}Working on it`
+    : t.state === "building" ? `${GLASS}<span class="doing">${esc(doingText(t, "Working on it…"))}</span>`
     : t.budget_wait ? `${t.now ? I.bolt : I.moon}${esc(budgetText(t))}${t.now ? "" : `<button class="link" data-now="${t.id}">Run now</button>`}`
     : t.now ? `${I.bolt}Runs next`
     : `${I.moon}Builds tonight<button class="link" data-now="${t.id}">Run now</button>`;
@@ -1464,10 +1472,12 @@ document.addEventListener("visibilitychange", render);   // a reply that came wh
 addEventListener("pagehide", keepUnsent);
 document.addEventListener("visibilitychange", () => { if (document.hidden) keepUnsent(); });
 loadBoard();
-// Every 10 s; every 2 s while something is being answered or sorted, so Plan mode feels like a chat.
+// Every 10 s; every 2 s while something is being answered or sorted, so Plan mode feels like a chat, or while I'm
+// looking at a ticket that's being built.
 let lastPoll = 0;
 setInterval(() => {
-  const busy = board?.projects.some((p) => [...p.answered, ...p.pending].some((t) => t.state === "discussing" || t.state === "triage"));
+  const busy = board?.projects.some((p) => [...p.answered, ...p.pending].some((t) => t.state === "discussing" || t.state === "triage"
+    || (t.state === "building" && t.id === where().sel)));
   if (document.hidden || Date.now() - lastPoll < (busy ? 2000 : 10000)) return;
   lastPoll = Date.now();
   loadBoard();

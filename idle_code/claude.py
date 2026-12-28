@@ -8,6 +8,7 @@ import re
 import shlex
 import sqlite3
 import subprocess
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -90,6 +91,78 @@ def parse_stream(lines) -> Result:
         r.auth_failed = False
     r.data = final_json(r.text)
     return r
+
+
+class RunLog:
+    """A run's log, followed while it's being written: what Claude is doing right now, for the page, and whether it
+    has work going on in the background."""
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.offset = 0                      # read up to here (whole lines only)
+        self.doing: dict[str, str] = {}      # tool calls going on: id → what it is, in Claude's words
+        self.background: list[str] = []      # background jobs going on
+        self.resting = False                 # its turn is over: it's waiting for a background job
+        self.lock = threading.Lock()         # several pages can ask at once
+
+    def step(self) -> str:
+        """The newest thing going on, in a few words ("" while it's just thinking)."""
+        with self.lock:
+            self._read()
+            if self.doing:
+                return next(reversed(self.doing.values()))
+            return self.background[-1] if self.resting and self.background else ""
+
+    def waiting(self) -> bool:
+        """It has a background job going: it can wait for one without writing anything."""
+        with self.lock:
+            self._read()
+            return bool(self.background)
+
+    def _read(self) -> None:
+        try:
+            with self.path.open("rb") as f:
+                f.seek(self.offset)
+                new = f.read()
+        except OSError:                      # not started yet
+            return
+        new = new[:new.rfind(b"\n") + 1]     # the last line may be half written
+        self.offset += len(new)
+        for line in new.splitlines():
+            try:
+                self._event(json.loads(line))
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue                     # not one of Claude Code's events
+
+    def _event(self, ev: dict) -> None:
+        kind = ev.get("type")
+        if kind == "system" and ev.get("subtype") == "background_tasks_changed":
+            self.background = [one_line(t.get("description")) for t in ev["tasks"]]
+        elif kind == "result":
+            self.doing.clear()
+            self.resting = True
+        elif kind in ("assistant", "user"):
+            self.resting = False
+            content = ev["message"]["content"]
+            for b in content if isinstance(content, list) else []:
+                if b.get("type") == "tool_use":
+                    if step := tool_step(b.get("name") or "", b.get("input") or {}):
+                        self.doing[b["id"]] = step
+                elif b.get("type") == "tool_result":
+                    self.doing.pop(b.get("tool_use_id"), None)
+
+
+def one_line(text) -> str:
+    return " ".join(str(text or "").split())[:200]
+
+
+def tool_step(name: str, given: dict) -> str:
+    """A tool call in a few words: Claude's own description of it, or what the tool does."""
+    if given.get("description"):
+        return one_line(given["description"])
+    file = str(given.get("file_path") or "").rsplit("/", 1)[-1]
+    return {"Bash": "Running a command", "WebSearch": "Searching the web", "WebFetch": "Reading a web page",
+            "Read": f"Reading {file}", "Edit": f"Editing {file}", "Write": f"Writing {file}"}.get(name, "")
 
 
 def final_json(text: str) -> dict | None:
@@ -196,12 +269,35 @@ PLAN_LIMIT = (" This is Plan: the folders are read-only, and the helper only ans
               "commands, what it offers).")
 
 
+def wait_for(proc, log: RunLog, timeout_s: float | None, stall_s: float | None, every: float = 10) -> str:
+    """Wait for a run to end. "" when it did, or why it has to be stopped: it ran for timeout_s, or it's hung
+    (nothing new in its log for stall_s: Claude Code writes a line every 30 s while a command runs, and is only quiet
+    when it waits for a background job). Counted while this PC is awake: monotonic time stands still in its sleep."""
+    start = seen_at = time.monotonic()
+    size = 0
+    while True:
+        left = [timeout_s - (time.monotonic() - start)] if timeout_s else []
+        try:
+            proc.wait(timeout=min(left + ([every] if stall_s else []), default=None))
+            return ""
+        except subprocess.TimeoutExpired:
+            now = time.monotonic()
+        if timeout_s and now - start >= timeout_s:
+            return f"stopped after {timeout_s // 60} minutes"
+        if stall_s:
+            if (new := log.path.stat().st_size) != size or log.waiting():
+                size, seen_at = new, now
+            elif now - seen_at >= stall_s:
+                return f"no sign of life for {stall_s // 60} minutes"
+
+
 def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: str, session_id: str | None = None,
         readonly: bool = False, attachments: Path | None = None, timeout_s: int | None = None,
-        log_path: Path | None = None, persist: bool = True, fork: bool = False, on_start=None,
+        stall_s: int | None = None, log_path: Path | None = None, persist: bool = True, fork: bool = False, on_start=None,
         admin: dict | None = None) -> Result:
     """fork: carry on the session in a copy of it, with a new id, leaving the session itself as it was (Plan runs:
     a stopped answer leaves no trace, and editing a message goes back to the copy from before it).
+    timeout_s: stopped after that long. stall_s: stopped once it's hung for that long (wait_for).
     on_start(container name): called once the run has started, so it can be stopped.
     admin: idle-code's own Plan and build runs: {"env": {...}} for the helper (walls.docker_args, ADMIN_NOTE)."""
     run_dir = cfgmod.DATA_DIR / "run-inputs" / uuid.uuid4().hex[:12]
@@ -242,15 +338,12 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
     env = {**os.environ, **((admin or {}).get("env") or {}), "CLAUDE_CODE_OAUTH_TOKEN": tok}
     log_path = log_path or (cfgmod.DATA_DIR / "logs" / f"{name}.jsonl")
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    timed_out = False
     with log_path.open("w") as log:
         proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
         if on_start:
             on_start(name)
-        try:
-            proc.wait(timeout=timeout_s)
-        except subprocess.TimeoutExpired:
-            timed_out = True
+        cut = wait_for(proc, RunLog(log_path), timeout_s, stall_s)
+        if cut:
             subprocess.run(["docker", "kill", name], capture_output=True)
             proc.wait()
     for f in run_dir.iterdir():
@@ -259,11 +352,11 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
     with log_path.open() as log:
         r = parse_stream(log)
     r.log = str(log_path)
-    r.timed_out = timed_out
+    r.timed_out = bool(cut)
     r.used_token = token_id(tok)
-    if timed_out:
+    if cut:
         r.ok = False
-        r.error = f"stopped after {timeout_s // 60} minutes"
+        r.error = cut
     elif not r.text and not r.error:
         r.error = log_path.read_text()[-1500:] or f"exit code {proc.returncode}"
     return r

@@ -25,6 +25,7 @@ RESTART_FLAG = DATA_DIR / "restart"
 GOOD_FILE = DATA_DIR / "app-good"
 ROLLED_BACK = DATA_DIR / "rolled-back"
 FEEDBACK_AT = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")   # a feedback note's time, before it goes to a command
+STALL_S = 900      # a Plan answer has no time limit: it's only stopped once it's been silent this long, so hung
 WALLS_DIR = DATA_DIR / "walls-proposed"     # proposed changes to the walls, per thread, until Apply or Discard
 
 
@@ -113,6 +114,7 @@ class Engine:
         self.state_lock = threading.Lock()
         self.project_lock = threading.Lock()  # one project added at a time
         self.running: dict[int, tuple[str, str]] = {}   # thread id → (container, kind) of its run, while stoppable
+        self.doing: dict[int, tuple[float, claude.RunLog]] = {}   # thread id → its run going on: since when, and its log
         self.stopped: set[str] = set()        # containers of runs I've stopped (Stop, an edit), until they've ended
         self.run_lock = threading.Lock()      # for running and stopped
         self.edits: dict[int, int] = {}       # thread id → how many times a message in it was edited (this process)
@@ -285,9 +287,12 @@ class Engine:
         tid = t["id"] if t and (kind != "triage" or t["title"]) else None   # sorting a new ticket can't be stopped
 
         mine = None
+        doing = (time.monotonic(), claude.RunLog(logfile))
 
         def on_start(name: str) -> None:
             nonlocal mine
+            if t:
+                self.doing[t["id"]] = doing
             if tid is not None:
                 mine = name
                 with self.run_lock:
@@ -295,6 +300,8 @@ class Engine:
         try:
             r: claude.Result = fn(logfile, on_start)
         finally:
+            if t and self.doing.get(t["id"]) is doing:
+                self.doing.pop(t["id"])
             with self.run_lock:
                 if mine and self.running.get(tid, ("",))[0] == mine:
                     self.running.pop(tid)
@@ -312,6 +319,12 @@ class Engine:
         with db.connect() as c:
             c.execute("UPDATE runs SET log = ? WHERE id = ?", (str(logfile), run_id))
         return r
+
+    def doing_now(self, t: dict) -> dict | None:
+        """For the page: how long the run on a thread has been going (seconds), and what Claude is doing right now
+        ("" while it's just thinking). None when nothing is running on it."""
+        since, runlog = self.doing.get(t["id"]) or (0, None)
+        return {"for_s": int(time.monotonic() - since), "step": runlog.step()} if runlog else None
 
     def _limit_pause(self, r: claude.Result) -> float:
         resets = [x for x in ((r.reading or {}).get("five_resets"), (r.reading or {}).get("seven_resets")) if x]
@@ -484,7 +497,7 @@ class Engine:
             r = self._record("ask", t, p, model, lambda logfile, on_start: claude.run(
                 self.cfg, p, kind="ask", prompt=prompt, system=prompt_file("ask.md"), model=model,
                 session_id=t["session_id"], fork=True, readonly=True, attachments=attachments_dir(p.slug),
-                timeout_s=1800, log_path=logfile, on_start=on_start, admin=admin))
+                stall_s=STALL_S, log_path=logfile, on_start=on_start, admin=admin))
         finally:
             self.helper.revoke(admin)
         with self.edit_lock:
@@ -1124,6 +1137,7 @@ class Engine:
             t = db.thread(thread_id)
             with self.run_lock:
                 run = self.running.pop(thread_id, None)
+                self.doing.pop(thread_id, None)
                 if run:
                     self.stopped.add(run[0])
                 elif not self.can_stop(t):
@@ -1140,6 +1154,7 @@ class Engine:
         """An edit, or Build sent while a Plan answer is coming: the run on this ticket is killed, its result unused."""
         with self.run_lock:
             run = self.running.pop(thread_id, None)
+            self.doing.pop(thread_id, None)
             if run:
                 self.stopped.add(run[0])
         if run:
