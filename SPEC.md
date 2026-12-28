@@ -69,7 +69,8 @@ Open, Build button → Queued
   - **Build**: sending (➤ or Enter) sends it to be built tonight; ⚡ on a waiting card (or Run now
     under the message box) runs it now. **Holding ➤** (half a second, until it turns into ⚡) and letting go sends it to
     be built now, as soon as it's been checked; sliding off the button first sends nothing. It works on a new ticket too
-    (§5). Tab in the message box switches Plan / Build. A message is optional: what was planned is enough. Sent while a Plan answer is still
+    (§5), and on one that's already queued: with nothing typed it's Run now (a tap does nothing), with words they're added
+    and it's built now. Tab in the message box switches Plan / Build. A message is optional: what was planned is enough. Sent while a Plan answer is still
     coming (Thinking), it drops that answer (killing its run, with a note) and goes to be built, given what the
     answer was given too; the send button is Build then, not Stop.
 - **Open**: Claude has answered, or a build needs my decision. It stays until I send it to be built, or close it

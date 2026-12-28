@@ -1,7 +1,7 @@
 // idle code: two panes. On the left Open tickets (Claude is waiting on me), with Queued ones (being checked, waiting to
 // build, or running) under them; the selected chat on the right. A new ticket sits in Open while it's checked. The address says what's open: #/project[/id|/new].
 // Sending: Enter sends (Build: for tonight; Run now on it after), Shift+Enter = new line.
-// Holding the send button in Build, or on a new ticket: built now, once it's checked. Tab in the message box switches Plan/Build.
+// Holding the send button in Build, or on a new ticket: built now, once it's checked (one already queued: straight away). Tab in the message box switches Plan/Build.
 // Ctrl+Enter does nothing.
 // On a phone (touch screen) Enter is a new line: sending is the button.
 const $ = (s, el = document) => el.querySelector(s);
@@ -341,7 +341,11 @@ function syncDock(t) {
   const stop = !!t?.can_stop && !text && !(t.state === "discussing" && mode === "build");
   form.dataset.stop = stop ? "1" : "";
   send.classList.toggle("stop", stop);
-  send.disabled = stop ? false
+  // Queued for tonight and nothing typed: there's nothing to send, but holding it is Run now.
+  const holdOnly = !stop && !text && mode === "build" && t?.state === "queued" && !t.now;
+  form.dataset.holdOnly = holdOnly ? "1" : "";
+  send.classList.toggle("hold-only", holdOnly);
+  send.disabled = stop || holdOnly ? false
     : !text && (!t || sorting || (mode === "ask" && !waiting) || (mode === "build" && waiting));
   sendTitle(form);
   if (hold && !canHold(send)) endHold();
@@ -357,7 +361,7 @@ function syncDock(t) {
 
 function sendTitle(form) {
   const mode = form.dataset.mode, now = holdBuilds(form) ? " (hold: build now)" : "";
-  $(".send", form).title = form.dataset.stop ? "Stop" : mode === "ask" && form.dataset.waiting ? "Back to Plan"
+  $(".send", form).title = form.dataset.stop ? "Stop" : form.dataset.holdOnly ? "Hold: build now" : mode === "ask" && form.dataset.waiting ? "Back to Plan"
     : mode !== "build" ? "Send" + now : now ? "Build tonight" + now : "Build";
 }
 
@@ -627,7 +631,8 @@ async function send(now) {
   if (!form || form.dataset.busy || form.dataset.stop) return;    // Stop is a click, never Enter
   const {slug, sel} = where(), ta = $("textarea", form), mode = form.dataset.mode, text = ta.value.trim();
   const waiting = !!form.dataset.waiting;
-  if ($(".send", form).disabled) return;
+  const runNow = !!form.dataset.holdOnly;                         // already queued, nothing typed: only a hold does anything
+  if ($(".send", form).disabled || (runNow && !now)) return;
   const fd = new FormData(form);
   if (now) fd.append("now", "true");
   form.dataset.busy = "1"; ta.disabled = true;
@@ -640,6 +645,8 @@ async function send(now) {
       form.reset(); ta.value = "";
       await loadBoard();
       return go(slug, id);                // the new ticket opens, like a new chat
+    } else if (runNow) {
+      await post(`/api/threads/${sel}/now`);
     } else {
       if (waiting && mode === "ask") { await post(`/api/threads/${sel}/plan`); planPick.delete(sel); }   // back to Open
       if (text) await post(`/api/threads/${sel}/messages`, fd);
@@ -655,6 +662,7 @@ async function send(now) {
 
 // Holding the send button in Build, or on a new ticket: the arrow turns into ⚡, and letting go sends it to be built now,
 // once it's checked (a new ticket that's a question is still answered in Plan). Letting go off the button sends nothing.
+// One that's already queued needs no words: holding is Run now on it, and a tap does nothing.
 // A tap is a click, as ever: tonight, or a new ticket for sorting to decide.
 let hold = null;             // {el, x, y, on, timer}: on once held long enough
 let heldAt = 0;              // the click that ends a hold doesn't send again

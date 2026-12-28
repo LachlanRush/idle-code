@@ -253,7 +253,8 @@ span.spark > svg { display: block; width: 100%; height: 100%; margin: 0; vertica
 .send:hover:not(:disabled) { background: var(--accent-2); }
 .send:active:not(:disabled) { transform: scale(.94); }
 .send.now:not(:disabled) { transform: scale(1.18); }     /* held: let go to build now */
-.send:disabled { opacity: .35; }
+.send:disabled, .send.hold-only:not(.now) { opacity: .35; }     /* hold-only: a tap does nothing, holding is Run now */
+.send.hold-only { cursor: default; }
 .send svg { width: 17px; height: 17px; stroke-width: 2.1; }
 .send.stop { background: var(--text); color: var(--bg); }
 .send.stop:hover:not(:disabled) { background: var(--text-2); }
