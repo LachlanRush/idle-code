@@ -65,6 +65,8 @@ def main() -> None:
     if args.cmd == "service":                  # projects/<slug>/commands.toml's [services.<name>]: becomes docker run
         p = cfg.projects[args.project]
         subprocess.run(["docker", "rm", "-f", walls.service_container(p, args.name)], capture_output=True)
+        if walls.commands(p.slug)["run"][args.name].get("claude"):     # docker passes it on from here (walls.service_args)
+            os.environ["CLAUDE_CODE_OAUTH_TOKEN"] = claude.token(cfg)
         os.execvp("docker", walls.service_args(cfg, p, args.name))
     db.init(list(cfg.projects))
     if args.cmd == "serve":

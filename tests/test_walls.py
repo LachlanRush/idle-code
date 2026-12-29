@@ -4,6 +4,9 @@ import shutil
 import sqlite3
 import subprocess
 import threading
+import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -605,7 +608,8 @@ def test_focus_s_server_runs_apart_from_its_builds(tmp_path, monkeypatch):
             "FOCUS_DATA=/data", "TZ=Europe/Berlin"} <= set(after("-e"))
     assert f"{tmp_path}:/work:ro" in after("-v") and f"{tmp_path}/.local/share/focus:/data" in after("-v")
     assert (tmp_path / ".local/share/focus").stat().st_mode & 0o777 == 0o700
-    assert after("--env-file") == [f"{tmp_path}/.config/focus/env"]
+    assert "--env-file" not in args          # it has no secrets (#198), nor Claude's login
+    assert "CLAUDE_CODE_OAUTH_TOKEN" not in args
     # Its builds stay on their own network, and get none of it.
     build = " ".join(walls.docker_args(cfg, p, "n", "img", tmp_path, readonly=False, hardware=True, attachments=None))
     assert "--network idle-focus " in build and not any(x in build for x in ("focus-app", "10.201.50", "share/focus", "FOCUS_"))
@@ -624,3 +628,143 @@ def test_this_pc_s_time_zone(tmp_path):
     link.symlink_to("/usr/share/zoneinfo/Australia/Sydney")
     assert walls.time_zone(link) == "Australia/Sydney"
     assert walls.time_zone(tmp_path / "none") is None
+
+
+# --- goals' app in its container (walls.APP_NETWORKS["goals"], projects/goals) ---
+
+needs_goals = pytest.mark.skipif("goals" not in getattr(walls, "APP_NETWORKS", {}), reason="its change to the walls isn't applied")
+
+
+@needs_goals
+def test_goals_app_runs_apart_from_its_builds(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(claude, "project_image", lambda cfg, p: ("img", ""))
+    monkeypatch.setattr(walls, "time_zone", lambda: "Europe/Berlin")
+    monkeypatch.setattr(walls, "network_gateway", lambda n: {"idle-goals": "10.201.6.1", "idle-goals-app": "10.201.51.1"}[n])
+    cfg = config.load(config.REPO / "config.example.toml")
+    p = config.Project(slug="goals", short="go", path=tmp_path, network="idle-goals")
+    cfg.projects = {"goals": p}
+    args = walls.service_args(cfg, p, "goals")
+    after = lambda flag: [b for a, b in zip(args, args[1:]) if a == flag]
+    assert after("--network") == ["idle-goals-app"]
+    assert after("-p") == ["127.0.0.1:8790:8790", "100.68.159.86:8790:8790"]
+    assert {"GOALS_LLM_URL=http://10.201.51.1:8782", "GOALS_IDLE_URL=http://10.201.51.1:8784", "GOALS_DATA=/data",
+            "TZ=Europe/Berlin", "CLAUDE_CODE_OAUTH_TOKEN"} <= set(after("-e"))       # the login's name only, never itself
+    binds = [v for v in after("-v") if v.startswith("/")]
+    assert binds == [f"{tmp_path}:/work:ro", f"{tmp_path}/.local/share/goals:/data"]     # nothing else of this PC
+    build = " ".join(walls.docker_args(cfg, p, "n", "img", tmp_path, readonly=False, hardware=True, attachments=None))
+    assert "--network idle-goals " in build and not any(x in build for x in ("goals-app", "10.201.51", ":/data", "GOALS_"))
+    # The addresses in the firewall and its setup are these.
+    own, rules = walls.APP_NETWORKS["goals"], (config.REPO / "setup" / "firewall.nft").read_text()
+    ports = sorted(d["port"] for d in own["doors"])
+    assert f'iifname "{own["bridge"]}" ip daddr 10.201.51.1 tcp dport {{ {ports[0]}, {ports[1]} }} accept' in rules
+    script = (config.REPO / "projects/goals/setup.sh").read_text()
+    assert f'on {own["bridge"]} ' in script and f"port {ports[0]},{ports[1]} " in script and "doors=10.201.51.1" in script
+
+
+@pytest.fixture
+def serve():
+    """Runs an app on a real port (a stream can't be watched through TestClient). Gives its address."""
+    import uvicorn
+    running = []
+
+    def start(app):
+        s = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=0, log_level="warning"))
+        t = threading.Thread(target=s.run, daemon=True)
+        t.start()
+        while not s.started:
+            time.sleep(0.01)
+        running.append((s, t))
+        return f"http://127.0.0.1:{s.servers[0].sockets[0].getsockname()[1]}"
+
+    yield start
+    for s, t in running:
+        s.should_exit = s.force_exit = True
+        t.join(5)
+
+
+@needs_goals
+def test_a_lesson_streams_through_its_door(serve):
+    go, hung_up = threading.Event(), threading.Event()
+
+    class Model(BaseHTTPRequestHandler):
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            if b"no room" in body:
+                self.send_error(503)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            try:
+                self.wfile.write(b"data: one\n\n")
+                if b"endless" in body:
+                    while True:
+                        self.wfile.write(b"data: more\n\n")
+                        time.sleep(0.02)
+                go.wait(5)
+                self.wfile.write(b"data: two\n\n")
+            except OSError:
+                hung_up.set()
+
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    d = walls.APP_NETWORKS["goals"]["doors"][0] | {"to": f"http://127.0.0.1:{server.server_port}"}
+    url = serve(helper.create_door_app(d)) + "/v1/chat/completions"
+    ask = lambda text: urllib.request.urlopen(urllib.request.Request(url, text), timeout=5)
+    first, second = ask(b"a"), ask(b"b")                       # two at once
+    assert first.readline() == second.readline() == b"data: one\n"      # there before the rest is
+    assert helper.doors_busy() and first.headers["Content-Type"].startswith("text/event-stream")
+    go.set()
+    assert first.read() == second.read() == b"\ndata: two\n\n"
+    with pytest.raises(urllib.error.HTTPError) as e:
+        ask(b"no room")
+    assert e.value.code == 503
+    gone = ask(b"endless")                                      # the page is closed halfway
+    gone.readline()
+    gone.close()
+    assert hung_up.wait(5)
+    for _ in range(100):
+        if not helper.doors_busy():
+            break
+        time.sleep(0.05)
+    assert not helper.doors_busy()
+    server.shutdown()
+    server.server_close()
+    with pytest.raises(urllib.error.HTTPError) as e:
+        ask(b"a")
+    assert e.value.code == 502 and not helper.doors_busy()
+
+
+@needs_goals
+def test_goals_tickets_only_go_where_they_may(setup, serve, monkeypatch):
+    from idle_code import web
+    e, cfg, ic, other, script, given = setup
+    for slug in ("goals", "bank-security"):
+        cfg.projects[slug] = config.Project(slug=slug, short=slug[:2], path=other, network="none")
+    monkeypatch.setattr(e, "start", lambda: None)
+    page = serve(web.create_app(e))
+    client = TestClient(helper.create_door_app(walls.APP_NETWORKS["goals"]["doors"][1] | {"to": page}))
+    note = {"project": "goals", "text": "Größer & besser", "now": "true", "tool": "x",
+            "context": '{"page": "/week", "title": "Week", "report_of": "ic #1"}'}
+    r = client.post("/api/tickets", data=note)
+    assert r.status_code == 200
+    t, (m,) = db.thread(r.json()["id"]), db.messages(r.json()["id"])
+    assert t["project"] == "goals" and not t["now"] and not t["tool"]
+    assert m["text"] == "Größer & besser" and m["context"] == {"page": "/week", "title": "Week"}
+    assert client.get(f"/api/threads/{t['id']}").status_code == 404                    # sent there, not read there
+    tid = client.post("/api/tickets", data={"project": "bank-security", "text": "Build this"}).json()["id"]
+    d = client.get(f"/api/threads/{tid}").json()
+    assert d["thread"]["project"] == "bank-security" and set(d["thread"]) == {"id", "project", "state"}
+    assert d["messages"] == [{"author": "me", "text": "Build this"}]
+    assert client.get("/api/threads/99999").status_code == 404
+    r = client.post("/api/tickets", data={"project": "other", "text": "x"})
+    assert r.status_code == 403 and "bank-security, goals" in r.json()["detail"]
+    assert client.post("/api/tickets", data=note | {"context": "[1]"}).status_code in (200, 400)
+    assert client.post("/api/tickets", content=b"\xff").status_code in (400, 403)
+    for method, path in (("GET", "/"), ("GET", "/api/board"), ("POST", f"/api/walls/{tid}/apply"), ("POST", "/api/projects"),
+                         ("POST", f"/api/threads/{tid}/messages"), ("GET", "/api/login"), ("GET", f"/api/threads/{tid}/../../board")):
+        assert client.request(method, path).status_code in (403, 404, 405, 422), path

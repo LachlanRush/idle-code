@@ -401,6 +401,21 @@ browsing history (`projects/focus/`: its commands, unit, and `setup.sh`, which I
 - A deploy restarts it on the new code and checks that it answers. Until `setup.sh` has been run, a deploy does nothing.
 - Left over: it has open internet, like every container, and its code is what focus's builds write.
 
+**goals' app runs in a container of its own** (decided 2026-12-29, #190), like focus's server (`projects/goals/`: its
+commands, unit, and `setup.sh`, which I run once). Before, it ran on this PC as me, restarted on whatever its builds
+wrote (#129): it could have read my SSH keys and browser logins, or pressed Apply here.
+- Its own network (`idle-goals-app`, 10.201.51.0/24), so goals' builds can't open the live app, which has no sign-in there.
+- On it idle-code passes on the local model, answers word by word and several at once, as lessons are live; and two of this
+  page's calls: lodge a ticket in goals (its feedback box) or bank-security (a goal's decisions), and see the state and
+  messages of one in bank-security. Another project needs adding in `APP_NETWORKS`, with Apply. A restart of idle-code
+  waits up to 5 minutes for a reply that's on its way, and goals tries again for 20 seconds while it's gone.
+- It uses idle-code's Claude login (`claude = true`), which goals' builds have anyway; Renew login restarts it with the new
+  one. Its chats with Claude are kept with its data (`claude-home`).
+- Its data stays in `~/.local/share/goals` (`/data` in there), and it's reached at the same addresses, port 8790.
+- Until `setup.sh` has been run it's as before, and `setup.sh --back` goes back to that, with the same data. It makes a
+  copy of the data first, and moves back by itself if the app doesn't answer.
+- Left over: its code, open to the internet, has my goals data and the Claude login.
+
 **The walls** (`idle_code/walls.py`, `idle_code/helper.py`, `scripts/`, `setup/`, `projects/`): what any container is
 given (the `docker run` arguments), what the helper does, the firewall, and every command idle-code runs for a
 project.
@@ -433,16 +448,12 @@ project.
   `projects/<its slug>/`. Apply commits it to idle-code, deploys idle-code, then deploys the project again with it.
   If the project's deploy failed while a proposal is waiting, the thread waits for Apply instead of retrying.
   A project's first commands, proposed from idle-code, deploy it on Apply too: what it had was never deployed.
-- **goals is an exception** (decided 2026-12-23, #129): it runs on the PC as me, not in a container, and its deploy
-  restarts it there (and installs new packages when they change), so code its builds write starts on the PC without
-  review. Before, it was never restarted, and new pages on old code gave an internal server error. The check
-  afterwards loads its pages; if one fails, the ticket goes back to Claude with goals' log.
 - Proposals with links in them are dropped, so one can't carry in a file from this PC.
 - Not per project: `scripts/phone-app.sh` makes and builds a project's phone app (§10) on this PC, from the template
   only, with the signing keys there; idle-code commits what it made.
 - Left over: idle-code's other code still runs on the PC as me, so a deliberately hidden change there could reach
-  past the walls; the check catches the plain ways. Apart from goals (above), a project's own code no longer runs on
-  the PC: what runs there is idle-code's commands; the project's builds, deploy builds and services run in its
+  past the walls; the check catches the plain ways. A project's own code no longer runs on the PC (goals' once its
+  `setup.sh` has been run): what runs there is idle-code's commands; the project's builds, deploy builds and services run in its
   container. What a service shows
   (music-hunter's worker: its Pi token, PIA login, YouTube cookies) is open to the project's code, as its "for
   Claude" secrets are.

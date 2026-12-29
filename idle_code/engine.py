@@ -22,6 +22,7 @@ PROMPTS = REPO / "prompts"
 # Self-hosting (scripts/deploy.sh, setup/self-host.sh): a deploy asks for a restart, done as soon as nothing is running;
 # 30 s after starting, this version is marked as one that starts; a version that won't start is rolled back to it.
 RESTART_FLAG = DATA_DIR / "restart"
+LESSON_WAIT_S = 300                    # it waits this long at most for an answer on its way to a project's app (helper.doors_busy)
 GOOD_FILE = DATA_DIR / "app-good"
 ROLLED_BACK = DATA_DIR / "rolled-back"
 FEEDBACK_AT = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")   # a feedback note's time, before it goes to a command
@@ -272,6 +273,10 @@ class Engine:
             self.status["build"] = "restarting onto a new version when the current run finishes"
             while self.busy or self.chatting or self.lock.locked() or self.renewal.active() or self.phone_jobs:
                 time.sleep(1)
+            for _ in range(LESSON_WAIT_S):       # a reply of goals' lessons is on its way through here
+                if not getattr(helper, "doors_busy", bool)():
+                    break
+                time.sleep(1)
             RESTART_FLAG.unlink(missing_ok=True)
             log.info("restarting onto the new version")
             logging.shutdown()
@@ -390,6 +395,13 @@ class Engine:
         self.failures.clear()
         self.status["gate"] = ""
         log.info("Claude login renewed: carrying on")
+        for slug in self.cfg.projects:           # a running app that uses it has the old one until it starts again
+            for unit, svc in walls.commands(slug)["run"].items():
+                if svc.get("claude"):
+                    try:
+                        subprocess.Popen(["systemctl", "--user", "try-restart", unit])
+                    except OSError as e:
+                        log.warning("restarting %s with the new login: %s", unit, e)
         self.chat_wake.set()
         self.build_wake.set()
 
