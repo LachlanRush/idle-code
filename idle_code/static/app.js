@@ -112,7 +112,8 @@ function blocks(text, flow = false) {
     if (item) {
       flushPara();
       const kind = item[1] ? "ol" : "ul";
-      if (list !== kind) { closeList(); out.push(`<${kind}>`); list = kind; }
+      // A blank line, code or bullets between numbered items ends the list, so the next one carries on from its written number.
+      if (list !== kind) { closeList(); out.push(item[1] && +item[1] !== 1 ? `<ol start="${+item[1]}">` : `<${kind}>`); list = kind; }
       out.push(`<li>${md(item[2])}</li>`);
       continue;
     }
