@@ -119,6 +119,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .item.on { background: var(--sel); }
 .item-title { display: flex; align-items: center; gap: 7px; font-size: 14px; font-weight: 550; color: var(--text);
   white-space: nowrap; overflow: hidden; }
+.num { flex-shrink: 0; font-size: 12px; font-weight: 400; color: var(--dim); font-variant-numeric: tabular-nums; }
 .item-title .t { flex: 1; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .item-sub { margin-top: 2px; font-size: 12.5px; color: var(--dim); line-height: 1.4; display: -webkit-box;
   -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
@@ -154,6 +155,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .thread-head .back { display: none; }
 .thread-head .titles { flex: 1; min-width: 0; }
 .thread-head h2 { margin: 0; font-size: 15px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.thread-head .num { margin-right: 7px; }
 .icon-btn { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px; color: var(--dim); }
 .icon-btn:hover { background: var(--hover); color: var(--text); }
 

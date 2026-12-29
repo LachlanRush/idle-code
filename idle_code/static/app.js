@@ -128,10 +128,12 @@ function blocks(text, flow = false) {
 }
 
 // The same text as one plain line, for the lists.
-const plain = (text) => String(text ?? "").replace(/^\s*(?:[-*•]|\d+[.)]) /gm, "").replace(/\[([^\]\n]+)\]\([^)]+\)/g, "$1").replace(/[*`#>]/g, "").replace(/\s+/g, " ").trim();
+const plain = (text) => String(text ?? "").replace(/^\s*(?:[-*•]|\d+[.)]|#{1,4}) /gm, "").replace(/\[([^\]\n]+)\]\([^)]+\)/g, "$1").replace(/[*`>]/g, "").replace(/\s+/g, " ").trim();
 
 // Until it's named (by sorting, or a Plan chat's first answer): my own first words.
 const titleOf = (t) => t.title || plain(t.messages.find((m) => m.author === "me")?.text).split(" ").slice(0, 6).join(" ") || "New ticket";
+// Its number, before the title: what Claude means by "#184".
+const numOf = (t) => `<span class="num">#${t.id}</span>`;
 const isDone = (t) => t.state === "done";
 const isOpen = (t) => t.state === "waiting" || t.state === "discussing" || isDone(t);   // done: writing in it opens it again
 const lastBy = (t, who) => [...t.messages].reverse().find((m) => m.author === who);
@@ -168,7 +170,7 @@ function tabDot(q) {
   const kind = all.some((t) => t.unread) ? "unread" : all.some(busyWord) ? "busy" : q.answered.length ? "open" : "";
   return kind ? `<span class="dot ${kind}"></span>` : "";
 }
-// One look for every list: the title, then one or two lines. Open and Complete: what Claude said. Queued: what I asked.
+// One look for every list: the number and title, then one or two lines. Open and Complete: what Claude said. Queued: what I asked.
 function item(t, sel, arrived) {
   const open = isOpen(t);
   const sub = open ? plain(lastBy(t, "claude")?.text) || t.ask : t.ask || plain(lastBy(t, "me")?.text);
@@ -183,7 +185,7 @@ function item(t, sel, arrived) {
   const dot = busy ? `<span class="dot busy" title="${busy}"></span>`
     : held ? `<span class="dot limit" title="${esc(held)}"></span>` : t.unread ? `<span class="dot unread" title="Unread"></span>` : "";
   return `<div class="item ${t.id === sel ? "on" : ""} ${arrived ? "arrived" : ""} ${dot ? "has-dot" : ""}" data-open="${t.id}" ${fixed ? "data-fixed" : ""} role="button" tabindex="0">
-      ${dot}<div class="item-title"><span class="t">${esc(titleOf(t))}</span>
+      ${dot}<div class="item-title">${numOf(t)}<span class="t">${esc(titleOf(t))}</span>
         ${canNow || canClose ? `<span class="acts">
           ${canNow ? `<button class="act" data-now="${t.id}" title="Run now">${I.bolt}</button>` : ""}
           ${canClose ? `<button class="act" data-close="${t.id}" title="Close">${I.x}</button>` : ""}</span>` : ""}</div>
@@ -250,9 +252,9 @@ function renderThread(p, t) {
     msgs.innerHTML = ""; msgs.dataset.sig = "";
     return renderDock(p, null);
   }
-  // Phone only: a back arrow and the title. On a wide screen the selected item in its column says it all.
+  // Phone only: a back arrow, the number and the title. On a wide screen the selected item in its column says it all.
   $("#thread-head").innerHTML = `<button class="icon-btn back" data-back title="Back">${I.back}</button>
-    <div class="titles"><h2>${esc(titleOf(t))}</h2></div>`;
+    <div class="titles"><h2>${numOf(t)}${esc(titleOf(t))}</h2></div>`;
 
   if (editing && !t.messages.some((m) => m.id === editing.id && m.editable)) editing = null;   // left it, or it went to build
   // Only redraw the chat when it changed, so scrolling and selecting text aren't disturbed by the refresh.

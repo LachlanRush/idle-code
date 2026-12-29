@@ -504,7 +504,8 @@ the right. The address says what's open (`#/project/id`), so the phone's back bu
     it to GitHub", "Switch ~/… from main to dev", "Create a private GitHub repo …"), with Back / Go ahead; new folders
     aren't listed, and with nothing to list it goes straight ahead. Nothing at all is made before that. If a step
     fails, what was done on this PC is undone (a GitHub repo already made is left, and said so).
-- **Open** (left, top): tickets waiting on me. Each shows its **title** (the main idea, at most 5 words, set by sorting) and
+- **Open** (left, top): tickets waiting on me. Each shows its number (small and grey, `#184`: what
+  Claude calls it by; in every list), its **title** (the main idea, at most 5 words, set by sorting) and
   the first lines of what Claude is asking. No status words in either list, just a dot after the title: glowing orange
   while it's being checked, answered or built, solid blue when Claude (or idle-code) has said something I haven't
   seen. Seen means the chat was on screen; that's kept by idle-code, so reading on the phone clears it everywhere. **+ New** opens an empty chat: "What's next for <project>?", with no Plan / Build
@@ -549,7 +550,7 @@ the right. The address says what's open (`#/project/id`), so the phone's back bu
   this one bold), and when it's waiting on me, **Next: <stage> ›** above the message box. A document a run wrote is a
   chip under its reply; tapping it opens the **reader**: the document as it is now on dev, formatted (headings, lists,
   tables, quotes, links). Selecting a passage and **Quote in reply** puts it in the message box as a `>` quote.
-- Phone: the lists stacked; tapping one opens its chat full screen with a back arrow.
+- Phone: the lists stacked; tapping one opens its chat full screen with a back arrow, its number and its title.
 - Dark or light follows the system.
 - A new version: an open page loads it by itself once idle-code has restarted (checked every 10 s
   while it's on screen), but not while I'm typing, a dialog is open, or a message is being edited or sent. Unsent
