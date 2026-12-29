@@ -16,7 +16,7 @@ def serve(cfg: config.Config) -> None:
 
     from .engine import Engine
     from .web import create_app
-    from .helper import create_helper_app
+    from . import helper
 
     engine = Engine(cfg)
     app = create_app(engine)
@@ -24,13 +24,17 @@ def serve(cfg: config.Config) -> None:
     helper_host = walls.helper_host(cfg)
     if helper_host:
         engine.helper.url = f"http://{helper_host}:{walls.HELPER_PORT}"
+    # What other projects' containers may use of this PC (walls.DOORS), each on its project's network only.
+    doors = walls.doors(cfg) if hasattr(walls, "doors") else []      # not there until its change to the walls is applied
     engine.start()
 
     async def main():
         servers = [uvicorn.Server(uvicorn.Config(app, host=h, port=cfg.port, log_level="warning")) for h in cfg.hosts]
         if helper_host:
-            servers.append(uvicorn.Server(uvicorn.Config(create_helper_app(engine.helper), host=helper_host,
+            servers.append(uvicorn.Server(uvicorn.Config(helper.create_helper_app(engine.helper), host=helper_host,
                                                          port=walls.HELPER_PORT, log_level="warning")))
+        servers += [uvicorn.Server(uvicorn.Config(helper.create_door_app(d), host=h, port=d["port"], log_level="warning"))
+                    for h, d in doors]
         await asyncio.gather(*(s.serve() for s in servers))
 
     asyncio.run(main())

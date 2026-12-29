@@ -3,6 +3,8 @@ proposed wall changes, and scripts/deploy.sh's check."""
 import shutil
 import sqlite3
 import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -491,3 +493,71 @@ def test_a_run_goes_ahead_without_saved_data_it_cannot_copy(saved, monkeypatch, 
         got = run("goals", "ask")
         assert got["files"] == ["prompt.md", "system.md"] and "saved.db" not in got["system"]
     assert not (tmp_path / "not-there.db").exists()
+
+
+# --- what a project's containers may use of this PC (walls.DOORS) ---
+
+@pytest.fixture
+def door(monkeypatch):
+    """A door to a stand-in for llama-server. Gives a client, what reached the server, and the door."""
+    if not hasattr(walls, "DOORS"):
+        pytest.skip("its change to the walls isn't applied")
+    got = []
+
+    class Model(BaseHTTPRequestHandler):
+        def answer(self):
+            body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+            got.append((self.command, self.path, body, self.headers.get("Authorization")))
+            out = b'{"ok": true}'
+            self.send_response(503 if b"loading" in body else 200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+        do_GET = do_POST = answer
+
+        def log_message(self, *a):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Model)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    d = walls.DOORS["focus"] | {"to": f"http://127.0.0.1:{server.server_port}"}
+    yield TestClient(helper.create_door_app(d)), got, d
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_door_passes_on_only_what_it_allows(door):
+    client, got, _ = door
+    r = client.post("/v1/chat/completions?x=1", content=b'{"messages": []}', headers={"Authorization": "Bearer s"})
+    assert r.status_code == 200 and r.json() == {"ok": True}
+    assert client.get("/health").status_code == 200
+    assert got == [("POST", "/v1/chat/completions", b'{"messages": []}', None), ("GET", "/health", b"", None)]
+    assert client.post("/v1/chat/completions", content=b"loading").status_code == 503      # the server's own answer
+    got.clear()
+    for method, path in (("GET", "/slots"), ("GET", "/v1/chat/completions"), ("POST", "/slots/0"), ("GET", "/"),
+                         ("GET", "/health/../slots"), ("GET", "/health%2F..%2Fslots"), ("GET", "//health"), ("DELETE", "/health")):
+        assert client.request(method, path).status_code in (403, 404), path
+    assert client.post("/v1/chat/completions", content=b"x" * (helper.DOOR_BODY_MAX + 1)).status_code == 413
+    assert got == []
+
+
+def test_a_door_says_when_its_server_is_down(door):
+    _, _, d = door
+    client = TestClient(helper.create_door_app(d | {"to": "http://127.0.0.1:9"}))
+    assert client.get("/health").status_code == 502
+
+
+def test_only_a_door_s_own_project_gets_its_address(door, monkeypatch, tmp_path):
+    cfg = config.load(config.REPO / "config.example.toml")
+    monkeypatch.setattr(walls, "gateway", lambda p: "10.201.7.1")
+    focus = config.Project(slug="focus", short="fo", path=tmp_path, network="idle-focus")
+    other = config.Project(slug="other", short="ot", path=tmp_path, network="idle-other")
+    args = [walls.docker_args(cfg, p, "n", "img", tmp_path, readonly=True, hardware=False, attachments=None)
+            for p in (focus, other)]
+    assert "IDLE_MODEL_URL=http://10.201.7.1:8782" in args[0] and not any("IDLE_MODEL_URL" in a for a in args[1])
+    cfg.projects = {"focus": focus, "other": other}
+    assert walls.doors(cfg) == [("10.201.7.1", walls.DOORS["focus"])]
+    monkeypatch.setattr(walls, "gateway", lambda p: None)       # no network: nothing to listen on
+    assert walls.doors(cfg) == []

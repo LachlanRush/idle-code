@@ -247,6 +247,16 @@ time zone). When I ask about what I see in the app, or what I've done, look ther
 """
 
 
+MODEL_NOTE = """
+
+## The local model on my PC
+$IDLE_MODEL_URL is the llama-server on my PC (Qwen4-35B-A3B, OpenAI-compatible), and the only thing at home you can reach:
+GET /health and /v1/models, POST /v1/chat/completions, whole answers only (no streaming). Use it to test this project
+against the real model. It answers one request at a time and my goals app uses it for live lessons, so keep runs short.
+Its first answer after a long time unused can take a minute or two. The address only works in here: don't put it in the project's settings.
+"""
+
+
 ADMIN_NOTE = """
 
 ## Beyond idle-code: my other projects and this PC
@@ -346,6 +356,8 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
                        attachments=attachments, admin=admin)
     if (run_dir / "saved.db").exists():       # walls.saved_data put it there
         system += SAVED_NOTE.format(at=time.strftime("%A %Y-%m-%d %H:%M"))
+    if any(a.startswith("IDLE_MODEL_URL=") for a in args):     # walls.DOORS
+        system += MODEL_NOTE
     (run_dir / "prompt.md").write_text(prompt)
     (run_dir / "system.md").write_text(system)
     inner = CONTAINER_PREP + "cd /work && " + claude + " </dev/null"

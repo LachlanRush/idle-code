@@ -379,6 +379,15 @@ and never reachable from the container. No other project's runs get it.
 - The project and the file are in `idle_code/walls.py` (`SAVED_DATA`), so they only change with Apply.
 - Left over: it's my learning goals, answers and progress, in a container with open internet.
 
+**focus reaches the local model** (decided 2026-12-29, #183): its sorting, Plan answers and builds can use the
+llama-server on this PC, so it can test its judging against the real model. Nothing else at home, goals included.
+- idle-code passes the requests on: it listens on focus's network only (`10.201.7.1:8782`; the firewall and ufw let
+  `idl-fo` and no other bridge reach it) and lets through `/health`, `/v1/models` and `/v1/chat/completions`, one at a
+  time. Not `/slots`, which can show what others asked (my lessons). llama-server itself still listens only on localhost.
+- Its address is in the container as `$IDLE_MODEL_URL`, and Claude is told what it's for.
+- The project, the server and the requests are in `idle_code/walls.py` (`DOORS`), so they only change with Apply. A new
+  one also needs its line in `setup/firewall.nft` and, once, `sudo ufw allow` (`setup/host-setup.sh`).
+
 **The walls** (`idle_code/walls.py`, `idle_code/helper.py`, `scripts/`, `setup/`, `projects/`): what any container is
 given (the `docker run` arguments), what the helper does, the firewall, and every command idle-code runs for a
 project.
