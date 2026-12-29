@@ -132,8 +132,8 @@ const plain = (text) => String(text ?? "").replace(/^\s*(?:[-*•]|\d+[.)]|#{1,4
 
 // Until it's named (by sorting, or a Plan chat's first answer): my own first words.
 const titleOf = (t) => t.title || plain(t.messages.find((m) => m.author === "me")?.text).split(" ").slice(0, 6).join(" ") || "New ticket";
-// Its number, before the title: what Claude means by "#184".
-const numOf = (t) => `<span class="num">#${t.id}</span>`;
+// Its number, before the title, without a #: what Claude means by "#184".
+const numOf = (t) => `<span class="num">${t.id}</span>`;
 const isDone = (t) => t.state === "done";
 const isOpen = (t) => t.state === "waiting" || t.state === "discussing" || isDone(t);   // done: writing in it opens it again
 const lastBy = (t, who) => [...t.messages].reverse().find((m) => m.author === who);
