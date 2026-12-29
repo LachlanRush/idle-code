@@ -17,9 +17,11 @@ import io
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import tomllib
 import uuid
+from contextlib import closing
 from pathlib import Path
 
 from .config import DATA_DIR, REPO, Config, Project
@@ -44,6 +46,10 @@ NOT_SECRET = re.compile(r"\.(example|sample|template|dist|defaults?)$|^env$|^env
 NO_SECRETS_IN = {"node_modules", ".venv", "venv", "site-packages", "__pycache__"}   # installed packages: not searched
 GIT_LOGIN = re.compile(r"://[^/\s:@]*:[^/\s@]+@|://[^/\s@]{30,}@|extraheader", re.I)   # a login in a repo's settings
 HIDDEN_MAX = 300                        # more secrets than this in one project there: all of it is hidden
+
+# Projects whose app keeps its data on this PC, outside its folder: its own Plan answers and builds get a copy of that
+# database, taken as each run starts, at /idle/saved.db (saved_data). goals: what's on today, progress, what was done.
+SAVED_DATA = {"goals": "~/.local/share/goals/goals.db"}
 
 # Run first in every container: its volumes are created as root.
 CONTAINER_PREP = "sudo chown claude: /home/claude/.claude /home/claude/.cache /home/claude/venv 2>/dev/null; "
@@ -82,6 +88,7 @@ def docker_args(cfg: Config, p: Project, name: str, image: str, run_dir: Path, *
         args += ["-v", f"{attachments}:/idle-attachments:ro"]
     if f"-{p.short}-triage-" not in name:       # sorting a message doesn't need them
         args += shared_folders(cfg, p)
+        saved_data(p, run_dir)
     if admin is not None and p.slug == cfg.reports:
         for q in cfg.projects.values():
             if q.slug == p.slug or not q.path.is_dir():
@@ -94,6 +101,23 @@ def docker_args(cfg: Config, p: Project, name: str, image: str, run_dir: Path, *
         for k in admin.get("env", {}):
             args += ["-e", k]
     return args + [image]
+
+
+def saved_data(p: Project, run_dir: Path) -> None:
+    """SAVED_DATA: a copy of the project's own database in the run's folder (/idle, read-only there). The app's own file
+    is only read. Without one, or if it can't be copied, the run goes ahead without it (claude.SAVED_NOTE isn't given)."""
+    src = Path(SAVED_DATA.get(p.slug, "")).expanduser()
+    if not src.is_file():
+        return
+    dest = run_dir / "saved.db"
+    try:
+        with closing(sqlite3.connect(f"{src.resolve().as_uri()}?mode=ro", uri=True)) as c, \
+                closing(sqlite3.connect(dest, isolation_level=None)) as out:
+            c.backup(out)
+            out.execute("PRAGMA journal_mode=DELETE")       # no -wal/-shm needed: it's read on a read-only mount
+    except sqlite3.Error:
+        for f in run_dir.glob("saved.db*"):
+            f.unlink()
 
 
 def hidden(p: Project, dest: str) -> list[str]:
