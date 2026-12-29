@@ -547,6 +547,8 @@ the right. The address says what's open (`#/project/id`), so the phone's back bu
   messages, in any chat, are kept through it. The page carries its version, and isn't cached itself. Its
   code is served as it was when the running version started, at an address with its hash, so a cache or a deploy waiting
   for its restart can't mix two versions.
+- The fonts are served the same way, and kept by the browser for good. One that fails to load leaves the text in the
+  device's own font, so the page asks for it again (after 1 s, 2, 4 … then every minute) until it's here.
 - The review list (§8), as a dialog.
 
 ## 13. Tools

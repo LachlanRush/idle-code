@@ -1467,6 +1467,29 @@ document.addEventListener("change", (e) => {
   if (picked) picked.innerHTML = [...e.target.files].map((f) => `<span class="file-chip">${I.file}${esc(f.name)}</span>`).join("");
 });
 
+// A font that didn't arrive (a dropped connection) leaves the text in the device's own font until the page is next
+// loaded: the browser never asks for it again. So ask again, until it's here (#187).
+const fontKey = (f) => [f.family, f.style].join().replace(/["']/g, "");
+const fontTries = {};       // by font: how often it's been asked for again; "done" once it's here
+function retryFonts() {
+  const rules = [...document.styleSheets].flatMap((s) => [...s.cssRules]).filter((r) => r instanceof CSSFontFaceRule);
+  for (const face of [...document.fonts].filter((f) => f.status === "error")) {
+    const key = fontKey(face), rule = rules.find((r) => fontKey({family: r.style.fontFamily, style: r.style.fontStyle}) === key);
+    if (!rule || key in fontTries) continue;
+    fontTries[key] = 0;
+    const again = () => setTimeout(async () => {
+      const {style, weight, display} = face;
+      try {
+        document.fonts.add(await new FontFace(face.family.replace(/["']/g, ""), rule.style.src, {style, weight, display}).load());
+        fontTries[key] = "done";
+      } catch { fontTries[key]++; again(); }
+    }, Math.min(60, 2 ** fontTries[key]) * 1000);      // after 1 s, 2, 4 … then every minute
+    again();
+  }
+}
+document.fonts.addEventListener("loadingerror", retryFonts);
+retryFonts();               // one that failed before this ran
+
 addEventListener("hashchange", render);
 document.addEventListener("visibilitychange", render);   // a reply that came while the page was hidden is read on return
 addEventListener("pagehide", keepUnsent);

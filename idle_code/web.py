@@ -92,9 +92,20 @@ def create_app(engine: Engine) -> FastAPI:
     # address carries its content's hash, so no cache (the browser's, Cloudflare's) can pair an old one with a new page.
     html = (STATIC / "index.html").read_text()
     code = {name: (STATIC / name).read_bytes() for name in ("app.js", "style.css")}
-    hashes = {name: hashlib.sha256(body).hexdigest()[:12] for name, body in code.items()}
-    for name, h in hashes.items():
-        html = html.replace(f'"/static/{name}"', f'"/static/{name}?v={h}"')
+    hashes = {}
+
+    def hashed(name: str) -> str:
+        hashes[name] = hashlib.sha256(code[name]).hexdigest()[:12]
+        return f"/static/{name}?v={hashes[name]}"
+
+    # The fonts too, and before the stylesheet that names them: a browser that has them never asks again, so the page
+    # loading itself again on a new version can't lose them (#187).
+    for f in sorted((STATIC / "fonts").glob("*.woff2")):
+        name = f"fonts/{f.name}"
+        code[name] = f.read_bytes()
+        code["style.css"] = code["style.css"].replace(f"url({name})".encode(), f"url({hashed(name)})".encode())
+    for name in ("app.js", "style.css"):
+        html = html.replace(f'"/static/{name}"', f'"{hashed(name)}"')
     html = html.replace("<html ", f'<html data-version="{VERSION}" ', 1)     # an open page loads a newer version by itself
 
     @app.get("/")
@@ -113,6 +124,12 @@ def create_app(engine: Engine) -> FastAPI:
     @app.get("/static/style.css")
     def style_css(v: str = ""):
         return page_code("style.css", "text/css", v)
+
+    @app.get("/static/fonts/{name}")
+    def font(name: str, v: str = ""):
+        if f"fonts/{name}" not in code:
+            raise HTTPException(404, "No such font")
+        return page_code(f"fonts/{name}", "font/woff2", v)
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 

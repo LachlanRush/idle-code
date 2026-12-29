@@ -326,7 +326,13 @@ def test_page_code_is_one_version(setup, tmp_path, monkeypatch):
     new = TestClient(web.create_app(e))                    # restarted: a new address, and the old one isn't kept
     assert urls(new)[0] == css and urls(new)[1] != js and new.get(urls(new)[1]).text == "// new"
     assert new.get(js).headers["cache-control"] == "no-store"
-    assert new.get("/static/fonts/inter.woff2").status_code == 200
+    fonts = re.findall(r"url\((/static/fonts/[\w.-]+\?v=\w+)\)", new.get(css).text)   # the fonts' addresses too (#187)
+    assert len(fonts) == 3 and "url(fonts/" not in new.get(css).text
+    for f in fonts:
+        r = new.get(f)
+        assert r.status_code == 200 and r.content[:4] == b"wOF2" and "immutable" in r.headers["cache-control"]
+    assert new.get("/static/fonts/inter.woff2").headers["cache-control"] == "no-store"
+    assert new.get("/static/fonts/nope.woff2").status_code == 404
 
 
 def test_api_request_bodies(setup):
