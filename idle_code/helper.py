@@ -14,6 +14,7 @@ import secrets
 import subprocess
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from asyncio import get_running_loop
 from concurrent.futures import ThreadPoolExecutor
@@ -230,7 +231,7 @@ def create_helper_app(helper: Helper) -> FastAPI:
 
 def create_door_app(door: dict) -> FastAPI:
     """Passes the requests a door allows (walls.DOORS) on to its server, one at a time, and refuses the rest. Only the
-    path and the body go through: no headers, no query."""
+    path, the body and the query's names it lists go through: no headers."""
     app = FastAPI(title="idle-code door", docs_url=None, redoc_url=None, openapi_url=None)
     one = ThreadPoolExecutor(max_workers=1)   # its own thread: a slow answer holds up neither the page nor the helper
 
@@ -249,12 +250,14 @@ def create_door_app(door: dict) -> FastAPI:
     async def through(path: str, request: Request):
         if (request.method, "/" + path) not in door["allow"]:
             raise HTTPException(403, "Not let through: only " + ", ".join(f"{m} {p}" for m, p in sorted(door["allow"])))
+        query = urllib.parse.urlencode([(k, v) for k, v in request.query_params.multi_items() if k in door.get("query", ())])
         body = b""
         async for chunk in request.stream():
             body += chunk
             if len(body) > DOOR_BODY_MAX:
                 raise HTTPException(413, "Too big")
-        status, out, kind = await get_running_loop().run_in_executor(one, ask, request.method, "/" + path, body)
+        status, out, kind = await get_running_loop().run_in_executor(one, ask, request.method,
+                                                                "/" + path + ("?" + query if query else ""), body)
         return Response(out, status, media_type=kind)
 
     return app

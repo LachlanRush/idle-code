@@ -22,6 +22,9 @@ table inet idle_code {
     # Per-project exceptions.
     iifname "idl-mh" ip daddr 100.90.89.29 tcp dport 8765 accept comment "music-hunter: the Pi's app (logs)"
 
+    # focus's server (projects/focus): its answers to who asked it over Tailscale. It can't start a connection there.
+    iifname "idl-fo-app" tcp sport 8795 ct state established accept comment "focus: its server's answers"
+
     ip daddr @private4 drop
     meta nfproto ipv6 drop
   }
@@ -32,6 +35,9 @@ table inet idle_code {
     iifname "idl-ic" ip daddr 10.201.3.1 tcp dport 8781 accept comment "idle-code: the helper"
     # focus's containers reach the local model, through idle-code, which lets only a few requests through (walls.DOORS).
     iifname "idl-fo" ip daddr 10.201.7.1 tcp dport 8782 accept comment "focus: the local model"
+    # focus's server, on its own network: the model, the day's plan from goals (walls.APP_NETWORKS), and its answers to this PC.
+    iifname "idl-fo-app" ip daddr 10.201.50.1 tcp dport { 8782, 8783 } accept comment "focus's server: the model, the plan"
+    iifname "idl-fo-app" tcp sport 8795 ct state established accept comment "focus: its server's answers"
     iifname "idl-*" drop comment "nothing on this PC itself"
   }
 }

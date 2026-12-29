@@ -54,8 +54,16 @@ SAVED_DATA = {"goals": "~/.local/share/goals/goals.db"}
 # What a project's containers may use of this PC itself: idle-code passes on only these requests to a server here, one at
 # a time, from the gateway of the project's own network (doors; helper.create_door_app), with its address in `env`.
 # setup/firewall.nft and ufw let that project's bridge, and no other, reach the port. focus: the local model.
-DOORS = {"focus": {"port": 8782, "to": "http://127.0.0.1:8080", "env": "IDLE_MODEL_URL",
-                   "allow": {("GET", "/health"), ("GET", "/v1/models"), ("POST", "/v1/chat/completions")}}}
+MODEL = {"port": 8782, "to": "http://127.0.0.1:8080",
+         "allow": {("GET", "/health"), ("GET", "/v1/models"), ("POST", "/v1/chat/completions")}}
+DOORS = {"focus": MODEL | {"env": "IDLE_MODEL_URL"}}
+
+# Projects whose service has a container network of its own, not its builds': builds can't reach the running app, and
+# what only the app may use (its own doors, as above) isn't open to them. focus: the model, and the day's plan from goals.
+APP_NETWORKS = {"focus": {"network": "idle-focus-app", "bridge": "idl-fo-app", "subnet": "10.201.50.0/24", "doors": [
+    MODEL | {"env": "FOCUS_MODEL_URL"},
+    {"port": 8783, "to": "http://127.0.0.1:8790", "env": "FOCUS_GOALS_URL", "allow": {("GET", "/plan.json")}, "query": {"date"}},
+]}}
 
 # Run first in every container: its volumes are created as root.
 CONTAINER_PREP = "sudo chown claude: /home/claude/.claude /home/claude/.cache /home/claude/venv 2>/dev/null; "
@@ -230,17 +238,21 @@ def service_args(cfg: Config, p: Project, name: str) -> list[str]:
     in /work), show (hidden files or folders it needs), gpu, volumes ({path in the project: name}: a volume of its own
     laid over that folder, e.g. another environment of the project's, so this PC's copy is never used or changed). It runs the project's code, which its builds change, so
     it gets what a build gets (its network, /work writable, git read-only), plus what it shows, and nothing of this PC.
-    Its packages go in its own volume, so `uv sync` in its run installs them in there, not on this PC."""
+    Its packages go in its own volume, so `uv sync` in its run installs them in there, not on this PC.
+    Also: readonly (/work can't be written), publish (addresses of this PC it's reached at), data (a folder of this PC, at
+    /data), env, env_file (its secrets: a file of this PC), local_time (this PC's time zone, not UTC). A project in
+    APP_NETWORKS runs on that network, with its doors' addresses."""
     from . import claude                # claude imports this module
     svc = commands(p.slug)["run"][name]
     c = cfg.container
     image, _ = claude.project_image(cfg, p)
     shown = set(svc.get("show", []))
-    args = ["docker", "run", "--rm", "--init", "--name", service_container(p, name), "--network", p.network,
+    own = APP_NETWORKS.get(p.slug)
+    args = ["docker", "run", "--rm", "--init", "--name", service_container(p, name), "--network", own["network"] if own else p.network,
             "--memory", c["memory"], "--cpus", str(c["cpus"]), "--pids-limit", str(c["pids"]),
             "-e", "UV_PROJECT_ENVIRONMENT=/home/claude/venv", "-e", "PYTHONUNBUFFERED=1",
             "-e", "UV_PYTHON_INSTALL_DIR=/home/claude/.cache/uv-python",   # Pythons uv fetches: kept, in the volume
-            "-v", f"{p.path}:/work",
+            "-v", f"{p.path}:/work" + (":ro" if svc.get("readonly") else ""),
             "-v", f"idle-{p.short}-svc-venv:/home/claude/venv", "-v", f"idle-{p.short}-svc-cache:/home/claude/.cache"]
     owned = ["/home/claude/venv", "/home/claude/.cache"]
     for rel, vol in svc.get("volumes", {}).items():
@@ -248,12 +260,33 @@ def service_args(cfg: Config, p: Project, name: str) -> list[str]:
         owned.append(f"/work/{rel}")
     if svc.get("gpu") and c.get("gpu"):
         args += ["--gpus", "all"]
+    if own and (host := app_gateway(own)):
+        for d in own["doors"]:
+            args += ["-e", f"{d['env']}=http://{host}:{d['port']}"]
+    for address in svc.get("publish", []):
+        args += ["-p", address]
+    if svc.get("data"):
+        data = Path(svc["data"]).expanduser()
+        data.mkdir(mode=0o700, parents=True, exist_ok=True)     # made here, or docker makes it as root
+        args += ["-v", f"{data}:/data"]
+    if svc.get("local_time") and (zone := time_zone()):
+        args += ["-e", f"TZ={zone}"]
+    for k, v in svc.get("env", {}).items():
+        args += ["-e", f"{k}={v}"]
+    if svc.get("env_file"):
+        args += ["--env-file", str(Path(svc["env_file"]).expanduser())]
     args += hidden(Project(**{**p.__dict__, "hide_files": [f for f in p.hide_files if f not in shown],
                               "hide_dirs": [d for d in p.hide_dirs if d not in shown]}), "/work")
     if (p.path / ".git").is_dir():
         args += ["-v", f"{p.path}/.git:/work/.git:ro"]
     inner = f"sudo chown claude: {' '.join(owned)} 2>/dev/null; cd /work && " + svc["run"]
     return args + [image, "bash", "-c", inner]
+
+
+def time_zone(link: Path = Path("/etc/localtime")) -> str | None:
+    """This PC's time zone, like Europe/Berlin."""
+    _, found, zone = str(link.resolve()).partition("/zoneinfo/")
+    return zone if found else None
 
 
 def service_container(p: Project, name: str) -> str:
@@ -307,8 +340,24 @@ def helper_host(cfg: Config) -> str | None:
 
 def gateway(p: Project) -> str | None:
     """This PC's address on a project's container network (None: no network)."""
+    return network_gateway(p.network)
+
+
+def app_gateway(own: dict) -> str | None:
+    """The same on one of APP_NETWORKS, which is made if it isn't there yet."""
+    if not (host := network_gateway(own["network"])):
+        try:
+            subprocess.run(["docker", "network", "create", own["network"], "--subnet", own["subnet"],
+                            "-o", f"com.docker.network.bridge.name={own['bridge']}"], capture_output=True)
+        except OSError:                 # no docker here
+            return None
+        host = network_gateway(own["network"])
+    return host
+
+
+def network_gateway(network: str) -> str | None:
     try:
-        r = subprocess.run(["docker", "network", "inspect", p.network, "--format", "{{(index .IPAM.Config 0).Gateway}}"],
+        r = subprocess.run(["docker", "network", "inspect", network, "--format", "{{(index .IPAM.Config 0).Gateway}}"],
                            capture_output=True, text=True)
     except OSError:                     # no docker here
         return None
@@ -316,8 +365,12 @@ def gateway(p: Project) -> str | None:
 
 
 def doors(cfg: Config) -> list[tuple[str, dict]]:
-    """Where to listen for each of DOORS, on its project's network: (address, door)."""
-    return [(host, d) for slug, d in DOORS.items() if slug in cfg.projects and (host := gateway(cfg.projects[slug]))]
+    """Where to listen for each of DOORS and APP_NETWORKS', on its network: (address, door)."""
+    out = [(host, d) for slug, d in DOORS.items() if slug in cfg.projects and (host := gateway(cfg.projects[slug]))]
+    for slug, own in APP_NETWORKS.items():
+        if slug in cfg.projects and (host := app_gateway(own)):
+            out += [(host, d) for d in own["doors"]]
+    return out
 
 
 # --- approving a change to the walls ---------------------------------------------------------------------------------

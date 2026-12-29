@@ -1,0 +1,26 @@
+# Every command idle-code runs for focus: its deploy, the check after it, and its service. A wall, like the rest of
+# projects/: changed only with Apply.
+#
+# `focus serve` runs on this PC in a container of its own (#183), not its builds': on its own network (walls.APP_NETWORKS),
+# so builds can't reach the running app, and only the app gets the day's plan. It's reached at the PC's Tailscale address
+# with a token. Set up once with setup.sh here; until then, deploying does nothing.
+
+deploy = [
+  { run = "! systemctl --user is-enabled -q focus 2>/dev/null || systemctl --user restart focus", when = ["focus/", "config.toml", "pyproject.toml", "uv.lock"] },
+]
+# Its page answers (401: it wants the token). If not, its log goes to Claude with the failure.
+check = """systemctl --user is-enabled -q focus 2>/dev/null || exit 0
+for i in $(seq 45); do
+  [ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' http://100.68.159.86:8795/)" = 401 ] && exit 0
+  sleep 2
+done
+echo "focus isn't answering on port 8795"; journalctl --user -u focus -n 40 --no-pager; exit 1"""
+
+[services.focus]
+run = "uv sync -q --frozen --no-dev && exec /home/claude/venv/bin/focus serve"
+readonly = true                             # it never writes in the project, where builds would see it
+publish = ["100.68.159.86:8795:8795"]       # the Tailscale address only
+data = "~/.local/share/focus"               # at /data: my browsing history. No build sees it
+env_file = "~/.config/focus/env"            # FOCUS_TOKEN (setup.sh makes it). Not idle-code's focus.env, which builds get
+env = { FOCUS_HOST = "0.0.0.0", FOCUS_PORT = "8795", FOCUS_DATA = "/data", PYTHONDONTWRITEBYTECODE = "1" }
+local_time = true                           # its day starts at 8:00 here, not in UTC

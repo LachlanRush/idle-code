@@ -1,0 +1,17 @@
+# focus's server, in its own container (projects/focus/commands.toml, [services]).
+# Installed as ~/.config/systemd/user/focus.service by setup.sh; a wall like the rest of this folder.
+[Unit]
+Description=focus: keeps the hours from the laptop's log, in its container (http://100.68.159.86:8795)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/share/idle-code/app/.venv/bin/idle-code service focus focus
+ExecStop=/usr/bin/docker stop -t 20 idle-fo-svc-focus
+SyslogIdentifier=focus
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=default.target

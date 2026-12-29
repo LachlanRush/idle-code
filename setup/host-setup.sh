@@ -23,6 +23,7 @@ nft list table inet idle_code >/dev/null && echo "Firewall loaded."
 if command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
   ufw allow in on idl-ic to 10.201.3.1 port 8781 proto tcp comment 'idle-code: the helper' >/dev/null
   ufw allow in on idl-fo to 10.201.7.1 port 8782 proto tcp comment 'focus: the local model' >/dev/null
+  ufw allow in on idl-fo-app to 10.201.50.1 port 8782:8783 proto tcp comment 'focus: the model and the plan' >/dev/null
   echo "ufw lets idl-ic reach the helper and idl-fo the local model."
 fi
 docker info --format '{{json .Runtimes}}' | grep -q nvidia && echo "Docker knows the nvidia runtime."
