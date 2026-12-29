@@ -3,7 +3,9 @@
 It listens only on idle-code's container network (walls.HELPER_PORT on its gateway; setup/firewall.nft lets idl-ic,
 and no other project's network, reach it). Each idle-code Plan or build run gets its own token for as long as it runs:
 Plan may only read, builds may also act. What a project offers beyond its deploy is listed in
-projects/<slug>/commands.toml, with its deploy. Like walls.py, this file is a wall: read-only in containers, changed only with Apply.
+projects/<slug>/commands.toml, with its deploy.
+
+create_door_app is what another project's containers may use of this PC (walls.DOORS). Like walls.py, this file is a wall: read-only in containers, changed only with Apply.
 """
 from __future__ import annotations
 
@@ -11,8 +13,12 @@ import logging
 import secrets
 import subprocess
 import threading
+import urllib.error
+import urllib.request
+from asyncio import get_running_loop
+from concurrent.futures import ThreadPoolExecutor
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from . import db, gitops, walls
@@ -20,6 +26,8 @@ from .config import REPO
 
 log = logging.getLogger("idle-code")
 OUT_MAX = 20000                       # characters of a command's output given back (its end)
+DOOR_BODY_MAX = 1_000_000             # bytes in a request through a door
+DOOR_TIMEOUT_S = 300                  # the model can take minutes to load after a long time unused
 
 
 class Helper:
@@ -216,5 +224,37 @@ def create_helper_app(helper: Helper) -> FastAPI:
         p = project(body.project)
         tid = engine.new_ticket(p.slug, body.text + f"\n\n(Lodged by idle-code #{who['thread']}.)", now=body.now)
         return {"ok": True, "thread": tid}
+
+    return app
+
+
+def create_door_app(door: dict) -> FastAPI:
+    """Passes the requests a door allows (walls.DOORS) on to its server, one at a time, and refuses the rest. Only the
+    path and the body go through: no headers, no query."""
+    app = FastAPI(title="idle-code door", docs_url=None, redoc_url=None, openapi_url=None)
+    one = ThreadPoolExecutor(max_workers=1)   # its own thread: a slow answer holds up neither the page nor the helper
+
+    def ask(method: str, path: str, body: bytes) -> tuple[int, bytes, str]:
+        req = urllib.request.Request(door["to"] + path, body if method == "POST" else None, method=method,
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=DOOR_TIMEOUT_S) as r:
+                return r.status, r.read(), r.headers.get("Content-Type", "application/json")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read(), e.headers.get("Content-Type", "application/json")
+        except OSError as e:
+            return 502, f"It isn't answering on the PC: {e}".encode(), "text/plain"
+
+    @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
+    async def through(path: str, request: Request):
+        if (request.method, "/" + path) not in door["allow"]:
+            raise HTTPException(403, "Not let through: only " + ", ".join(f"{m} {p}" for m, p in sorted(door["allow"])))
+        body = b""
+        async for chunk in request.stream():
+            body += chunk
+            if len(body) > DOOR_BODY_MAX:
+                raise HTTPException(413, "Too big")
+        status, out, kind = await get_running_loop().run_in_executor(one, ask, request.method, "/" + path, body)
+        return Response(out, status, media_type=kind)
 
     return app

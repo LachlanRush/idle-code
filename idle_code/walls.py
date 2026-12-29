@@ -51,6 +51,12 @@ HIDDEN_MAX = 300                        # more secrets than this in one project 
 # database, taken as each run starts, at /idle/saved.db (saved_data). goals: what's on today, progress, what was done.
 SAVED_DATA = {"goals": "~/.local/share/goals/goals.db"}
 
+# What a project's containers may use of this PC itself: idle-code passes on only these requests to a server here, one at
+# a time, from the gateway of the project's own network (doors; helper.create_door_app), with its address in `env`.
+# setup/firewall.nft and ufw let that project's bridge, and no other, reach the port. focus: the local model.
+DOORS = {"focus": {"port": 8782, "to": "http://127.0.0.1:8080", "env": "IDLE_MODEL_URL",
+                   "allow": {("GET", "/health"), ("GET", "/v1/models"), ("POST", "/v1/chat/completions")}}}
+
 # Run first in every container: its volumes are created as root.
 CONTAINER_PREP = "sudo chown claude: /home/claude/.claude /home/claude/.cache /home/claude/venv 2>/dev/null; "
 
@@ -71,6 +77,8 @@ def docker_args(cfg: Config, p: Project, name: str, image: str, run_dir: Path, *
         args += ["--device", "/dev/kvm"]
     if p.env_file.exists():
         args += ["--env-file", str(p.env_file)]
+    if p.slug in DOORS and (host := gateway(p)):
+        args += ["-e", f"{DOORS[p.slug]['env']}=http://{host}:{DOORS[p.slug]['port']}"]
     args += hidden(p, "/work")
     if not readonly and (p.path / ".git").is_dir():
         # git is read-only in a build: Claude can't commit, check out or reset; idle-code commits and deploys (§7)
@@ -294,11 +302,22 @@ def container_step(p: Project, command: str, timeout: int = 1800) -> tuple[bool,
 def helper_host(cfg: Config) -> str | None:
     """The gateway of idle-code's own container network: where its containers reach the helper (None: no network)."""
     p = cfg.projects.get(cfg.reports)
-    if not p:
+    return gateway(p) if p else None
+
+
+def gateway(p: Project) -> str | None:
+    """This PC's address on a project's container network (None: no network)."""
+    try:
+        r = subprocess.run(["docker", "network", "inspect", p.network, "--format", "{{(index .IPAM.Config 0).Gateway}}"],
+                           capture_output=True, text=True)
+    except OSError:                     # no docker here
         return None
-    r = subprocess.run(["docker", "network", "inspect", p.network, "--format", "{{(index .IPAM.Config 0).Gateway}}"],
-                       capture_output=True, text=True)
     return r.stdout.strip() or None if r.returncode == 0 else None
+
+
+def doors(cfg: Config) -> list[tuple[str, dict]]:
+    """Where to listen for each of DOORS, on its project's network: (address, door)."""
+    return [(host, d) for slug, d in DOORS.items() if slug in cfg.projects and (host := gateway(cfg.projects[slug]))]
 
 
 # --- approving a change to the walls ---------------------------------------------------------------------------------

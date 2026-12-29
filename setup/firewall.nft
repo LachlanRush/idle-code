@@ -30,6 +30,8 @@ table inet idle_code {
     type filter hook input priority filter - 10; policy accept;
     # idle-code's own runs reach its helper (idle_code/helper.py: token per run, a fixed list of actions).
     iifname "idl-ic" ip daddr 10.201.3.1 tcp dport 8781 accept comment "idle-code: the helper"
+    # focus's containers reach the local model, through idle-code, which lets only a few requests through (walls.DOORS).
+    iifname "idl-fo" ip daddr 10.201.7.1 tcp dport 8782 accept comment "focus: the local model"
     iifname "idl-*" drop comment "nothing on this PC itself"
   }
 }
