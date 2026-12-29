@@ -51,6 +51,7 @@ def setup(tmp_path, monkeypatch):
     monkeypatch.setattr(budget, "current", lambda *a, **k: {"five_hour": 0, "seven_day": 0})
     monkeypatch.setattr(budget, "may_start", lambda *a, **k: (True, "ok"))
     shutil.rmtree(engine.WALLS_DIR, ignore_errors=True)
+    shutil.rmtree(engine.APPLYING_DIR, ignore_errors=True)
     script, given = [], []
 
     def fake_run(cfg, p, *, kind, prompt, **kw):
@@ -240,12 +241,16 @@ def test_a_project_proposes_its_commands_and_apply_deploys_it_again(setup, monke
         d = other / walls.COMMAND_PROPOSALS
         d.mkdir()
         (d / "commands.toml").write_text('deploy = [{ run = "new" }]\n')
-    script.append({"edit": edit, "data": {"reply": "Needs a new step", "finished": True, "review_point": None}})
+    script.append({"edit": edit, "data": {"reply": "Needs a new step", "finished": True,
+                                          "review_point": "Look at it"}})
     e.build_step()
     assert not (other / walls.COMMAND_PROPOSALS).exists()
     assert "green" in sh(other, "git", "show", "HEAD:app.txt")                       # its change is committed …
     assert "commands.toml" not in sh(other, "git", "show", "--stat", "HEAD")         # … without the proposal
     assert db.thread(tid)["state"] == "waiting"                                      # deploy failed: waits for Apply
+    said = [(m["author"], m["text"]) for m in db.messages(tid)][-2:]
+    assert said[0] == ("claude", "Needs a new step") and "Press Apply" in said[1][1]   # its reply shows, not the log
+    assert "no such command" not in said[1][1]
     pending = e.walls_pending()
     assert pending[0]["files"] == ["projects/other/commands.toml"] and pending[0]["what"] == "the commands idle-code runs"
     assert '+deploy = [{ run = "new" }]' in pending[0]["diff"]
@@ -255,6 +260,108 @@ def test_a_project_proposes_its_commands_and_apply_deploys_it_again(setup, monke
     assert sh(ic, "git", "log", "-1", "--format=%s") == f"#{tid} other commands: applied from the page"
     assert deploys == ["other", "ic", "other"]                                        # idle-code, then other again
     assert "deployed again" in db.messages(tid)[-1]["text"]
+    t = db.thread(tid)                                                                # and it finishes itself
+    assert (t["state"], t["review_state"], t["review_point"]) == ("done", "open", "Look at it")
+    assert [m["text"] for m in db.messages(tid)].count("Needs a new step") == 1
+
+
+def waiting_for_apply(e, other, script, monkeypatch, works):
+    """A ticket in other whose deploy failed and that waits for Apply. works(): whether other's deploy works by now."""
+    monkeypatch.setattr(engine.gitops, "deploy", lambda p, sha: (p.slug != "other" or works(), "no such command"))
+    tid = e.new_ticket("other", "new step", now=True)
+    script.append({"data": {"kind": "build", "title": "Step"}})
+    e.chat_step()
+
+    def edit():
+        (other / "app.txt").write_text(f"colour = {tid}\n")
+        (other / walls.COMMAND_PROPOSALS).mkdir()
+        (other / walls.COMMAND_PROPOSALS / "commands.toml").write_text('deploy = [{ run = "new" }]\n')
+    script.append({"edit": edit, "data": {"reply": "Needs a step", "finished": True, "review_point": None}})
+    e.build_step()
+    assert db.thread(tid)["state"] == "waiting"
+    return tid
+
+
+def test_still_failing_after_apply_or_discarded_it_waits_for_me(setup, monkeypatch):
+    e, cfg, ic, other, script, given = setup
+    tid = waiting_for_apply(e, other, script, monkeypatch, lambda: False)
+    e.apply_walls(tid)
+    assert db.thread(tid)["state"] == "waiting" and "no such command" in db.messages(tid)[-1]["text"]
+    tid = waiting_for_apply(e, other, script, monkeypatch, lambda: False)
+    e.discard_walls(tid)
+    said = db.messages(tid)
+    assert db.thread(tid)["state"] == "waiting" and "no such command" in said[-1]["text"]
+    e.discard_walls(tid)                                      # pressed twice
+    assert len(db.messages(tid)) == len(said) and not e.walls_pending()
+
+
+def test_written_to_before_apply_its_next_build_finishes_it(setup, monkeypatch):
+    e, cfg, ic, other, script, given = setup
+    works = []
+    tid = waiting_for_apply(e, other, script, monkeypatch, lambda: bool(works))
+    e.add_message(tid, "make it blue instead", now=True)
+    before = db.thread(tid)["state"]
+    works.append(1)
+    e.apply_walls(tid)
+    assert before != "waiting" and db.thread(tid)["state"] == before
+
+
+def wait_until(check):
+    end = time.time() + 10
+    while not check():
+        assert time.time() < end
+        time.sleep(0.02)
+
+
+def test_apply_hides_the_bar_at_once_and_needs_one_press(setup, monkeypatch):
+    """Pressed during a build: the bar goes, it's applied once, after that build and before the next."""
+    e, cfg, ic, other, script, given = setup
+    tid = e.new_ticket("other", "x")
+    d = engine.WALLS_DIR / str(tid) / "projects" / "other"
+    d.mkdir(parents=True)
+    (d / "commands.toml").write_text('deploy = []\n')
+    with e.lock:                                              # a build is running
+        e.apply_walls(tid, background=True)
+        assert not e.walls_pending() and "once the current build" in db.messages(tid)[-1]["text"]
+        e.apply_walls(tid, background=True)                   # pressed again
+        assert len(e.applying) == 1 and not e.build_step()    # and no build starts ahead of it
+    wait_until(lambda: not e.applying)
+    assert sh(ic, "git", "log", "--format=%s").count("applied from the page") == 1
+    assert not list(engine.APPLYING_DIR.iterdir())
+
+
+def test_apply_carries_on_after_a_restart(setup, monkeypatch):
+    e, cfg, ic, other, script, given = setup
+    tid = e.new_ticket("other", "x")
+    d = engine.APPLYING_DIR / f"{tid}-1" / "projects" / "other"
+    d.mkdir(parents=True)
+    (d / "commands.toml").write_text('deploy = []\n')
+    again = engine.Engine(cfg)
+    again.resume_applying()
+    wait_until(lambda: not again.applying)
+    assert (ic / "projects" / "other" / "commands.toml").exists() and "Applied as" in db.messages(tid)[-1]["text"]
+
+    d.mkdir(parents=True)                                     # cut off after its commit: not committed twice
+    (d / "commands.toml").write_text('deploy = []\n')
+    again.resume_applying()
+    wait_until(lambda: not again.applying)
+    assert sh(ic, "git", "log", "--format=%s").count("applied from the page") == 1
+    assert "Applied as" in db.messages(tid)[-1]["text"]
+
+
+def test_a_failed_apply_is_back_in_the_bar(setup, monkeypatch):
+    e, cfg, ic, other, script, given = setup
+    tid = e.new_ticket("other", "x")
+    d = engine.WALLS_DIR / str(tid) / "projects" / "other"
+    d.mkdir(parents=True)
+    (d / "commands.toml").write_text('deploy = []\n')
+
+    def broken(*a):
+        raise RuntimeError("disk full")
+    monkeypatch.setattr(walls, "approve", broken)
+    e.apply_walls(tid)
+    assert [w["thread"] for w in e.walls_pending()] == [tid] and not e.applying
+    assert "disk full" in db.messages(tid)[-1]["text"]
 
 
 def test_a_projects_first_commands_deploy_it_on_apply(setup, monkeypatch):

@@ -425,7 +425,9 @@ project.
   `sudo`, `nft`…) anywhere else in idle-code's code.
 - A run that needs one changed writes the new version under `.walls-proposed/` (same paths). After the run it's moved
   aside, and a bar at the top of the page shows it with the change: **Apply** commits it, approves it and deploys it (a
-  firewall change is loaded too); **Discard** drops it.
+  firewall change is loaded too); **Discard** drops it. The bar goes as soon as I press either. Applying carries on in
+  the background: it may wait for a build to finish, goes in before the next one, and carries on after a restart. If it
+  fails, it's back in the bar.
 
 **A project's commands** (decided 2026-12-17): Claude runs them; it can't change or add one without my Apply.
 - All of them are in `projects/<slug>/commands.toml`: the deploy steps, the check after deploying, the release, and
@@ -446,7 +448,8 @@ project.
   added writes the new version under `.commands-proposed/` in the project; it's moved aside after the run (the
   project's own change is committed and deployed as usual) and shown in the same bar, limited to
   `projects/<its slug>/`. Apply commits it to idle-code, deploys idle-code, then deploys the project again with it.
-  If the project's deploy failed while a proposal is waiting, the thread waits for Apply instead of retrying.
+  If the project's deploy failed while a proposal is waiting, the thread shows its reply and waits for Apply instead of
+  retrying; once that deploy works it closes itself, with its review point on the list.
   A project's first commands, proposed from idle-code, deploy it on Apply too: what it had was never deployed.
 - Proposals with links in them are dropped, so one can't carry in a file from this PC.
 - Not per project: `scripts/phone-app.sh` makes and builds a project's phone app (§10) on this PC, from the template

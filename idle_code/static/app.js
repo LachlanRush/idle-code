@@ -864,10 +864,13 @@ function renderWallsBar() {
     <button class="btn primary" data-walls-apply="${p.thread}">Apply</button></div>`).join("");
   if (bar.dataset.html !== html) { bar.innerHTML = html; bar.dataset.html = html; }
 }
-async function wallsDo(id, what, btn) {
-  btn.disabled = true;
-  try { await post(`/api/walls/${id}/${what}`); await loadBoard(); }
-  catch (err) { alert(`Couldn't ${what}: ` + errText(err)); btn.disabled = false; }
+async function wallsDo(id, what) {           // gone from the bar at once; the work goes on in the background
+  board.walls = board.walls.filter((p) => String(p.thread) !== String(id));
+  staleUpTo = loads;
+  renderWallsBar();
+  try { await post(`/api/walls/${id}/${what}`); } catch (err) { alert(`Couldn't ${what}: ` + errText(err)); }
+  staleUpTo = loads;
+  await loadBoard();
 }
 const L = {state: "idle", url: "", error: ""};
 async function openLogin() {
@@ -1352,8 +1355,8 @@ document.addEventListener("click", async (e) => {
   if (el("[data-doc-close]") || e.target.id === "doc") return closeDoc();
   if (el("[data-quote]")) return quoteDoc();
   if (el("[data-report-cancel]") || e.target.id === "report") return closeReport();
-  if (el("[data-walls-apply]")) return wallsDo(el("[data-walls-apply]").dataset.wallsApply, "apply", el("[data-walls-apply]"));
-  if (el("[data-walls-discard]")) return wallsDo(el("[data-walls-discard]").dataset.wallsDiscard, "discard", el("[data-walls-discard]"));
+  if (el("[data-walls-apply]")) return wallsDo(el("[data-walls-apply]").dataset.wallsApply, "apply");
+  if (el("[data-walls-discard]")) return wallsDo(el("[data-walls-discard]").dataset.wallsDiscard, "discard");
   if (el("[data-login]")) return openLogin();
   if (el("[data-login-close]") || e.target.id === "login") return closeLogin();
   if (el("[data-login-start]")) return startLogin();

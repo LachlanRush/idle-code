@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import threading
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -205,7 +204,7 @@ def create_app(engine: Engine) -> FastAPI:
     @app.post("/api/walls/{tid}/apply")
     def walls_apply(tid: int):
         check_thread(tid)
-        threading.Thread(target=engine.apply_walls, args=(tid,), daemon=True, name="walls").start()
+        engine.apply_walls(tid, background=True)
         return {"ok": True}
 
     @app.post("/api/walls/{tid}/discard")

@@ -28,6 +28,7 @@ ROLLED_BACK = DATA_DIR / "rolled-back"
 FEEDBACK_AT = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d")   # a feedback note's time, before it goes to a command
 STALL_S = 900      # a Plan answer has no time limit: it's only stopped once it's been silent this long, so hung
 WALLS_DIR = DATA_DIR / "walls-proposed"     # proposed changes to the walls, per thread, until Apply or Discard
+APPLYING_DIR = DATA_DIR / "walls-applying"  # ones I've pressed Apply on, until they're in: a restart carries on with them
 
 
 def _version() -> str:
@@ -123,6 +124,8 @@ class Engine:
         self.edit_lock = threading.Lock()     # an edit and the end of a Plan answer don't overlap
         self.chatting: dict[int, str] = {}    # thread id → what's being done for it: sorting, a check, a Plan answer
         self.chat_lock = threading.Lock()     # for chatting
+        self.applying: list[Path] = []        # changes to the walls I've applied that aren't in yet: no build starts first
+        self.apply_lock = threading.Lock()    # for applying and the proposals' folders
         self.helper = helper.Helper(self)     # what idle-code's own runs may ask of this PC (helper.py)
 
     # --- lifecycle --------------------------------------------------------------------------------------------------
@@ -220,6 +223,7 @@ class Engine:
             log.exception("deploying music-hunter #28 failed")
         self.recover()
         self.report_rollback()
+        self.resume_applying()
         for name, step, wake, idle_s in (("chat", self.chat_dispatch, self.chat_wake, 30),
                                          ("build", self.build_step, self.build_wake, 60),
                                          ("feedback", self.feedback_step, self.feedback_wake, 120)):
@@ -271,7 +275,8 @@ class Engine:
             for w in (self.chat_wake, self.build_wake, self.feedback_wake):
                 w.set()
             self.status["build"] = "restarting onto a new version when the current run finishes"
-            while self.busy or self.chatting or self.lock.locked() or self.renewal.active() or self.phone_jobs:
+            while (self.busy or self.chatting or self.lock.locked() or self.renewal.active() or self.phone_jobs
+                   or self.applying):
                 time.sleep(1)
             for _ in range(LESSON_WAIT_S):       # a reply of goals' lessons is on its way through here
                 if not getattr(helper, "doors_busy", bool)():
@@ -645,6 +650,9 @@ class Engine:
             self.status["gate"] = "waiting for Claude login to be renewed"
             self.budget_wait = {}
             return False
+        if self.applying:                       # what I pressed Apply on goes in before the next build
+            self.status["build"] = "applying a change to the commands or the walls"
+            return False
         t = self.next_build()
         if not t:
             self.status["build"] = "idle"
@@ -699,6 +707,7 @@ class Engine:
             clash = gitops.unstash(p, t["id"])
             db.update_thread(t["id"], stashed=0)
         db.update_thread(t["id"], state="building")
+        self._take_kept(t["id"])             # an earlier build's, waiting for Apply: this one takes over
         db.kv_set(f"work_of:{p.slug}", str(t["id"]))     # whose work is in the folder, if this is cut off
         start = gitops.head(p)               # what idle-code's commit of this build goes on top of
         elsewhere = len(db.commits("thread_id = ? AND project != ?", (t["id"], p.slug)))   # idle-code's: in others
@@ -792,9 +801,13 @@ class Engine:
                 self._finish(t, reply, point, details=details, plan=plan, docs=docs)
                 return
             if proposed:                                      # it may need its proposed commands: wait for Apply
-                db.add_message(t["id"], "idle", f"Committed as {sha}, but deploying it failed, perhaps because it "
-                                                f"needs the proposed commands. Apply deploys it again with them; "
-                                                f"Discard leaves it.\n{out[-1500:]}")
+                log.info("#%s: deploying %s failed; it waits for Apply:\n%s", t["id"], sha, out[-1500:])
+                db.add_message(t["id"], "claude", reply, details=details, docs=docs)
+                db.add_message(t["id"], "idle", f"Committed as {sha}, but not live yet: deploying it failed, probably "
+                                                "because it needs the proposed commands. Press Apply at the top of the "
+                                                "page and it deploys again with them.")
+                db.kv_set(f"after_apply:{t['id']}", json.dumps(
+                    {"summary": reply, "point": point, "plan": plan, "log": out[-1500:]}))
                 db.update_thread(t["id"], state="waiting", now=0)
                 return
             if walls.REFUSED in out:                          # it changes the walls: nothing a build can fix
@@ -909,7 +922,8 @@ class Engine:
             return False
         files = sorted(str(f.relative_to(src)) for f in src.rglob("*") if f.is_file())
         dest = WALLS_DIR / str(t["id"])
-        shutil.rmtree(dest, ignore_errors=True)
+        with self.apply_lock:
+            shutil.rmtree(dest, ignore_errors=True)
         if any(f.is_symlink() for f in src.rglob("*")):     # a link could carry in a file from this PC
             shutil.rmtree(src, ignore_errors=True)
             db.add_message(t["id"], "idle", "Its proposed change had links in it, so it's dropped: propose files.")
@@ -918,15 +932,20 @@ class Engine:
             shutil.rmtree(src, ignore_errors=True)
             return False
         target = dest if own else dest / "projects" / p.slug
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.move(str(src), str(target))
+        with self.apply_lock:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(src), str(target))
         what = "the walls" if own else f"{p.slug}'s commands"
         db.add_message(t["id"], "idle", f"This proposes a change to {what} (" + ", ".join(files) + "). It isn't "
                                         "applied: Apply or Discard it in the bar at the top of the page.")
         return True
 
     def walls_pending(self) -> list[dict]:
-        """Proposed changes to the walls, for the page: thread, files and the change."""
+        """Proposed changes to the walls, for the page: thread, files and the change. Not ones I've pressed Apply on."""
+        with self.apply_lock:
+            return self._walls_pending()
+
+    def _walls_pending(self) -> list[dict]:
         out = []
         p = self.cfg.projects.get(self.cfg.reports)
         if not p or not WALLS_DIR.is_dir():
@@ -946,60 +965,126 @@ class Engine:
                         "files": files, "diff": "".join(diff)[-20000:]})
         return out
 
-    def apply_walls(self, thread_id: int) -> None:
-        """Apply: the proposed files go in, as one commit, approved and deployed (and the firewall loaded)."""
-        p = self.project(self.cfg.reports)
-        src = WALLS_DIR / str(thread_id)
-        with self.lock:
+    def apply_walls(self, thread_id: int, background: bool = False) -> None:
+        """Apply: the proposed files go in, as one commit, approved and deployed (and the firewall loaded). They're set
+        aside first, so the bar goes at once, a later proposal can't change what I applied, and a restart carries on
+        with it. In the background it may wait for a build to finish; the next build waits for it."""
+        with self.apply_lock:
+            src = WALLS_DIR / str(thread_id)
             if not src.is_dir():
-                return
-            files = sorted(str(f.relative_to(src)) for f in src.rglob("*") if f.is_file())
-            t = db.thread(thread_id)
-            slug = t["project"] if t else self.cfg.reports
-            allowed = walls.WALL_PATHS if slug == self.cfg.reports else (f"projects/{slug}",)   # its own commands only
-            bad = [f for f in files if not any(f == w or f.startswith(w + "/") for w in allowed)]
-            if bad:
-                db.add_message(thread_id, "idle", "Not applied: these aren't files it may propose: " + ", ".join(bad))
-                shutil.rmtree(src, ignore_errors=True)
-                return
-            first = [s for s in self.cfg.projects if s != self.cfg.reports and f"projects/{s}/commands.toml" in files
-                     and not (p.path / "projects" / s / "commands.toml").exists()]      # their first commands
-            for f in files:
-                (p.path / f).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src / f, p.path / f)
-            gitops.git(p, "add", "--", *files)
-            gitops.git(p, "commit", "-q", "-m", f"#{thread_id} {'Walls' if slug == self.cfg.reports else slug + ' commands'}: applied from the page" + gitops.TRAILER,
+                return                            # pressed twice
+            APPLYING_DIR.mkdir(parents=True, exist_ok=True)
+            job = src.rename(APPLYING_DIR / f"{thread_id}-{time.time_ns()}")
+            self.applying.append(job)
+        if not background:
+            self._apply(job)
+            return
+        if self.lock.locked():
+            db.add_message(thread_id, "idle", "Applying this once the current build or deploy has finished.")
+        threading.Thread(target=self._apply, args=(job,), daemon=True, name="walls").start()
+
+    def resume_applying(self) -> None:
+        """After a restart: what I'd pressed Apply on that wasn't in yet, oldest first."""
+        jobs = sorted(APPLYING_DIR.iterdir(), key=lambda d: int(d.name.split("-")[1])) if APPLYING_DIR.is_dir() else []
+        if jobs:
+            self.applying += jobs
+            threading.Thread(target=lambda: [self._apply(j) for j in jobs], daemon=True, name="walls").start()
+
+    def _apply(self, job: Path) -> None:
+        thread_id = int(job.name.split("-")[0])
+        try:
+            with self.lock:
+                self._apply_files(thread_id, job)
+        except Exception as err:
+            log.exception("applying #%s's change failed", thread_id)
+            with self.apply_lock:                 # back in the bar, unless there's a newer one
+                back = WALLS_DIR / str(thread_id)
+                if not back.exists():
+                    WALLS_DIR.mkdir(parents=True, exist_ok=True)
+                    job.rename(back)
+            why = (getattr(err, "stderr", "") or str(err))[-1500:]
+            db.add_message(thread_id, "idle", f"Applying the proposed change failed, so it's back at the top of the page:\n{why}")
+        finally:
+            shutil.rmtree(job, ignore_errors=True)
+            with self.apply_lock:
+                self.applying.remove(job)
+            self.build_wake.set()
+
+    def _apply_files(self, thread_id: int, src: Path) -> None:
+        p = self.project(self.cfg.reports)
+        files = sorted(str(f.relative_to(src)) for f in src.rglob("*") if f.is_file())
+        t = db.thread(thread_id)
+        slug = t["project"] if t else self.cfg.reports
+        allowed = walls.WALL_PATHS if slug == self.cfg.reports else (f"projects/{slug}",)   # its own commands only
+        bad = [f for f in files if not any(f == w or f.startswith(w + "/") for w in allowed)]
+        if bad:
+            db.add_message(thread_id, "idle", "Not applied: these aren't files it may propose: " + ", ".join(bad))
+            return
+        first = [s for s in self.cfg.projects if s != self.cfg.reports and f"projects/{s}/commands.toml" in files
+                 and not (p.path / "projects" / s / "commands.toml").exists()]      # their first commands
+        for f in files:
+            (p.path / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src / f, p.path / f)
+        gitops.git(p, "add", "--", *files)
+        fresh = gitops.git(p, "diff", "--cached", "--quiet", "--", *files, check=False).returncode != 0
+        if fresh:                                 # not if a restart cut this off after its commit
+            what = "Walls" if slug == self.cfg.reports else f"{slug} commands"
+            gitops.git(p, "commit", "-q", "-m", f"#{thread_id} {what}: applied from the page" + gitops.TRAILER,
                        "--", *files)
-            sha = gitops.head(p)
+        sha = gitops.head(p)
+        if fresh:
             db.add_commit(thread_id, p.slug, sha)
-            if p.push:
-                gitops.push(p, p.dev_branch)
-            walls.approve(p.path, sha)
-            notes = []
-            if "setup/firewall.nft" in files:
-                ok, out = walls.install_firewall(p.path)
-                notes.append("The firewall is loaded." if ok else "Loading the firewall failed: " + out)
-            ok, out = gitops.deploy(p, sha)
-            notes.append(f"Applied as {sha}; it goes live when idle-code is idle." if ok
-                         else f"Applied as {sha}, but deploying it failed:\n{out[-1500:]}")
-            shutil.rmtree(src, ignore_errors=True)
-            again = [slug] if slug != self.cfg.reports and slug in self.cfg.projects and db.commits(
-                "thread_id = ? AND project = ?", (thread_id, slug)) else []
-            # Its first commands: what it had committed before was never deployed, so that goes out now.
-            for s in (again or first) if ok else []:
-                q = configmod.load().projects.get(s) or self.cfg.projects[s]   # with the commands just applied
-                if s not in again and gitops.has_changes(q):
-                    notes.append(f"{s} has uncommitted changes, so it's deployed with its next build.")
-                    continue
-                head = gitops.head(q)
-                dok, dout = gitops.deploy(q, head)
-                notes.append(f"{s} is deployed {'again ' if s in again else ''}with them ({head})." if dok
-                             else f"Deploying {s} with them failed:\n{dout[-1500:]}")
-            db.add_message(thread_id, "idle", " ".join(notes))
+        if p.push:
+            gitops.push(p, p.dev_branch)
+        walls.approve(p.path, sha)
+        notes = []
+        if "setup/firewall.nft" in files:
+            ok, out = walls.install_firewall(p.path)
+            notes.append("The firewall is loaded." if ok else "Loading the firewall failed: " + out)
+        ok, out = gitops.deploy(p, sha)
+        notes.append(f"Applied as {sha}; it goes live when idle-code is idle." if ok
+                     else f"Applied as {sha}, but deploying it failed:\n{out[-1500:]}")
+        again = [slug] if slug != self.cfg.reports and slug in self.cfg.projects and db.commits(
+            "thread_id = ? AND project = ?", (thread_id, slug)) else []
+        live = ok
+        # Its first commands: what it had committed before was never deployed, so that goes out now.
+        for s in (again or first) if ok else []:
+            q = configmod.load().projects.get(s) or self.cfg.projects[s]   # with the commands just applied
+            if s not in again and gitops.has_changes(q):
+                notes.append(f"{s} has uncommitted changes, so it's deployed with its next build.")
+                continue
+            head = gitops.head(q)
+            dok, dout = gitops.deploy(q, head)
+            live = live and dok
+            notes.append(f"{s} is deployed {'again ' if s in again else ''}with them ({head})." if dok
+                         else f"Deploying {s} with them failed:\n{dout[-1500:]}")
+        db.add_message(thread_id, "idle", " ".join(notes))
+        if live:
+            self._finish_applied(thread_id)
+
+    def _finish_applied(self, thread_id: int) -> None:
+        """A build that was waiting for Apply is live now: it finishes as it would have. Its reply is there already."""
+        kept = self._take_kept(thread_id)
+        t = db.thread(thread_id)
+        if not kept or not t or t["state"] not in ("waiting", "done"):    # I've written since: its next build finishes it
+            return
+        self._settle(t, kept["summary"], kept["point"], plan=kept["plan"] and t["state"] != "done")
+
+    def _take_kept(self, thread_id: int) -> dict | None:
+        """What a build waiting for Apply left to finish with, once."""
+        kept = db.kv_get(f"after_apply:{thread_id}")
+        if kept:
+            db.kv_set(f"after_apply:{thread_id}", "")
+        return json.loads(kept) if kept else None
 
     def discard_walls(self, thread_id: int) -> None:
-        shutil.rmtree(WALLS_DIR / str(thread_id), ignore_errors=True)
-        db.add_message(thread_id, "idle", "Discarded the proposed change to the walls.")
+        with self.apply_lock:
+            if not (WALLS_DIR / str(thread_id)).is_dir():
+                return
+            shutil.rmtree(WALLS_DIR / str(thread_id), ignore_errors=True)
+        kept = self._take_kept(thread_id)
+        db.add_message(thread_id, "idle", "Discarded the proposed change." + (
+            f" The ticket's own change is committed, but without this, deploying it failed:\n{kept['log']}" if kept else ""))
 
     def _after_run(self, t: dict, done: bool = False) -> dict:
         """Messages I sent while it ran go in a next run (with the 'now' they were sent with). Otherwise a finished change
@@ -1015,6 +1100,10 @@ class Engine:
         it goes back to Open as a Plan chat instead of closing. docs: the documents it wrote (a tool chat's), shown
         under the reply."""
         db.add_message(t["id"], "claude", summary, details=details, docs=docs)
+        self._settle(t, summary, review_point, changed, plan)
+
+    def _settle(self, t: dict, summary: str, review_point: str | None, changed: bool = True, plan: bool = False) -> None:
+        """_finish without the reply: the ticket's state and its review point."""
         point = (review_point or "").strip() or None
         if not point and t["review_point"] and changed:
             point = t["review_point"]
