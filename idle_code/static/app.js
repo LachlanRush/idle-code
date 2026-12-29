@@ -349,7 +349,7 @@ function syncDock(t) {
   }
   if (t) $("textarea", form).placeholder = "Reply…";
   const send = $(".send", form);
-  // While it's Thinking, Checking or Running, and I'm not typing: Stop. (Typing: sent for after the current run.)
+  // While it's Thinking, Checking or Running, and I'm not typing: Stop. (Typing: passed on to the run, which answers it all in one reply.)
   // Switched to Build while a Plan answer is coming: Build, which drops that answer and builds instead.
   const stop = !!t?.can_stop && !text && !(t.state === "discussing" && mode === "build");
   form.dataset.stop = stop ? "1" : "";

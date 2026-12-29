@@ -299,12 +299,10 @@ def unseen_messages(thread_id: int) -> list[dict]:
     return [m for m in messages(thread_id) if not m["seen_by_claude"]]
 
 
-def mark_seen(thread_id: int, up_to: int | None = None) -> None:
-    """Messages Claude has been given. up_to: the last message id that existed when its run started, so anything
-    that arrived during the run stays unseen and gets a run of its own."""
+def mark_seen(ids: list[int]) -> None:
+    """Messages a build was given, in its prompt or while it ran. Any others stay unseen and get a run of their own."""
     with connect() as c:
-        c.execute("UPDATE messages SET seen_by_claude = 1 WHERE thread_id = ? AND id <= ?",
-                  (thread_id, up_to if up_to is not None else 2**62))
+        c.executemany("UPDATE messages SET seen_by_claude = 1 WHERE id = ?", [(i,) for i in ids])
 
 
 def mark_read(thread_id: int, upto: int) -> None:

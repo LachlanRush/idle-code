@@ -119,6 +119,8 @@ class Engine:
         self.doing: dict[int, tuple[float, claude.RunLog]] = {}   # thread id → its run going on: since when, and its log
         self.stopped: set[str] = set()        # containers of runs I've stopped (Stop, an edit), until they've ended
         self.run_lock = threading.Lock()      # for running and stopped
+        self.inboxes: dict[int, claude.Inbox] = {}   # thread id → where what I send goes while its run is going
+        self.inbox_lock = threading.Lock()    # a message is in what a run starts with, or in its inbox: never both
         self.edits: dict[int, int] = {}       # thread id → how many times a message in it was edited (this process)
         self.phone_jobs: dict[str, dict] = {}  # project → its phone app being made or rebuilt: {step, at}
         self.edit_lock = threading.Lock()     # an edit and the end of a Plan answer don't overlap
@@ -498,7 +500,11 @@ class Engine:
         """Ask mode: answer straight away, read-only, any time of day (SPEC.md §6)."""
         p = self.project(t["project"])
         self._chat_doing(t["id"], f"answering #{t['id']}")
-        msgs = db.unseen_messages(t["id"]) if t["session_id"] else db.messages(t["id"])
+        inbox = claude.Inbox()
+        with self.inbox_lock:
+            msgs = db.unseen_messages(t["id"]) if t["session_id"] else db.messages(t["id"])
+            inbox.start = [m["id"] for m in msgs]
+            self.inboxes[t["id"]] = inbox         # from here on, what I send is passed on to this run
         # The session may be a build's: say plainly that this is Plan, so it answers instead of trying to build.
         prompt = (f"Thread #{t['id']}: {t['title']}\n\n" if not t["session_id"] else PLAN_NOW) + fmt_messages(msgs)
         if not t["session_id"]:
@@ -514,8 +520,9 @@ class Engine:
             r = self._record("ask", t, p, model, lambda logfile, on_start: claude.run(
                 self.cfg, p, kind="ask", prompt=prompt, system=prompt_file("ask.md"), model=model,
                 session_id=t["session_id"], fork=True, readonly=True, attachments=attachments_dir(p.slug),
-                stall_s=STALL_S, log_path=logfile, on_start=on_start, admin=admin))
+                stall_s=STALL_S, log_path=logfile, on_start=on_start, admin=admin, inbox=inbox))
         finally:
+            self._close_inbox(t["id"], inbox)
             self.helper.revoke(admin)
         with self.edit_lock:
             if self.edits.get(t["id"], 0) != edits:   # I edited a message meanwhile: the edited version is answered
@@ -525,8 +532,8 @@ class Engine:
             if not r.ok:
                 self._chat_failed(t, r)
                 return
-            # Only what it was given: anything I sent meanwhile is answered next.
-            db.given_to_plan([m["id"] for m in msgs], t["session_id"])
+            # What it was given, at its start or while it ran. Anything it no longer took in is answered next.
+            db.given_to_plan([m["id"] for m in msgs] + inbox.given, t["session_id"])
             self.failures.pop(t["id"], None)
             d = r.data or {}
             db.add_message(t["id"], "claude",
@@ -591,8 +598,9 @@ class Engine:
         No: back to Open in Plan, with what it needs from me."""
         p = self.project(t["project"])
         self._chat_doing(t["id"], f"checking #{t['id']}")
+        msgs = db.messages(t["id"])
         prompt = (f"A ticket that's under way, which has just been submitted for build: #{t['id']} {t['title']}\n\n"
-                  "The conversation so far:\n\n" + fmt_messages(db.messages(t["id"])))
+                  "The conversation so far:\n\n" + fmt_messages(msgs))
         model = self.cfg.models["triage"]
         r = self._record("triage", t, p, model, lambda logfile, on_start: claude.run(
             self.cfg, p, kind="triage", prompt=prompt, system=prompt_file("triage.md"), model=model, readonly=True,
@@ -606,6 +614,8 @@ class Engine:
         d = r.data
         question = (d.get("question") or "").strip()
         if d.get("kind") == "ask" and question:
+            if any(m["id"] > msgs[-1]["id"] for m in db.unseen_messages(t["id"])):
+                return                                # I've sent more meanwhile: checked again with it, before it asks
             db.add_message(t["id"], "claude", question[:2000])
             db.update_thread(t["id"], state="waiting", mode="ask", now=0)
         else:
@@ -712,8 +722,8 @@ class Engine:
         start = gitops.head(p)               # what idle-code's commit of this build goes on top of
         elsewhere = len(db.commits("thread_id = ? AND project != ?", (t["id"], p.slug)))   # idle-code's: in others
 
+        msgs = db.unseen_messages(t["id"]) if t["resume"] or t["session_id"] else db.messages(t["id"])
         if t["resume"]:
-            msgs = db.unseen_messages(t["id"])
             prompt = ("You were cut off before finishing (stopped by the time or usage limit, or a restart). The work "
                       "so far is in /work. Carry on and finish the ticket.")
             if msgs:
@@ -722,14 +732,14 @@ class Engine:
             if t["session_id"]:
                 # The session may be a Plan chat's: say plainly that this is a build, and which block ends it.
                 prompt = (BUILD_NOW + (STOPPED_NOTE if last_build_stopped(t["id"]) else "")
-                          + "New in this thread since your last reply:\n\n" + fmt_messages(db.unseen_messages(t["id"])))
+                          + "New in this thread since your last reply:\n\n" + fmt_messages(msgs))
             else:
-                prompt = f"Thread #{t['id']}: {t['title']}\n\n" + fmt_messages(db.messages(t["id"])) + related_context(t)
+                prompt = f"Thread #{t['id']}: {t['title']}\n\n" + fmt_messages(msgs) + related_context(t)
         prompt = clash + prompt + tool_context(t, building=True)
         tool = tools.get(t["tool"])
         sent_back = proposed = False
         stage = tool.stage(t["stage"]) if tool else None
-        r = self._build_run(t, p, prompt)
+        r = self._build_run(t, p, prompt, [m["id"] for m in msgs])
 
         while True:
             if gitops.undo_commits(p, start):   # it committed itself: idle-code commits, pushes and deploys it instead
@@ -768,7 +778,7 @@ class Engine:
             if d.get("finished") is False and not sent_back and DEPLOY_ASK.search(reply):
                 sent_back = True                              # stopped to have me commit or deploy: that's idle-code's
                 self.status["build"] = f"building #{t['id']} ({p.slug}), sent back to finish"
-                r = self._build_run(t, p, FINISH_ANYWAY, mark_seen=False)
+                r = self._build_run(t, p, FINISH_ANYWAY)
                 continue
             if d.get("finished") is False:                    # it needs my decision: park the work so far
                 stashed = gitops.stash(p, t["id"])
@@ -841,7 +851,7 @@ class Engine:
         """A build's reply over the limit: the same session rewrites it once. The original stays if that fails."""
         n = len(reply.split())
         self.status["build"] = f"shortening #{t['id']}'s reply ({p.slug})"
-        r = self._build_run(t, p, SHORTEN.format(n=n), mark_seen=False)   # my messages since still get their own run
+        r = self._build_run(t, p, SHORTEN.format(n=n), take_more=False)   # what I send now gets its own run
         if r.ok and not r.stopped:
             short = ((r.data or {}).get("reply") or "").strip()[:4000]
             if short and len(short.split()) < n:
@@ -849,24 +859,35 @@ class Engine:
         log.warning("#%s: couldn't shorten its %s-word reply", t["id"], n)
         return reply
 
-    def _build_run(self, t: dict, p: Project, prompt: str, mark_seen: bool = True) -> claude.Result:
+    def _build_run(self, t: dict, p: Project, prompt: str, given: list[int] = (), take_more: bool = True) -> claude.Result:
+        """given: the messages in its prompt. With take_more, any others I've sent, or send while it runs, are passed on
+        to it (claude.Inbox). What it took in is marked seen; the rest get a next run."""
         system = prompt_file("build.md")
         if p.notes:
             system += "\n\n## About this project\n" + p.notes
         model = self.cfg.models["build"]
-        given = max((m["id"] for m in db.messages(t["id"])), default=0)   # what this run is given
         full = int(self.cfg.container["run_timeout_min"]) * 60
         timeout = full
         if not t["now"]:                          # a night build ends with the night: the day's windows are mine
             timeout = max(60, min(full, int(budget.night_left(self.cfg))))
         admin = self._admin(t, "build", p)
         heads = self._other_heads(p) if admin else {}
+        inbox = claude.Inbox() if take_more else None
+        if inbox:
+            inbox.start = given
+            with self.inbox_lock:
+                for m in db.unseen_messages(t["id"]):
+                    if m["id"] not in given:
+                        inbox.send(m["id"], fmt_messages([m]))
+                self.inboxes[t["id"]] = inbox
         try:
             r = self._record("build", t, p, model, lambda logfile, on_start: claude.run(
                 self.cfg, p, kind="build", prompt=prompt, system=system, model=model, session_id=t["session_id"],
                 attachments=attachments_dir(p.slug), timeout_s=timeout, log_path=logfile, on_start=on_start,
-                admin=admin))
+                admin=admin, inbox=inbox))
         finally:
+            if inbox:
+                self._close_inbox(t["id"], inbox)
             self.helper.revoke(admin)
             if admin:
                 self._record_other_commits(t, heads)
@@ -876,8 +897,7 @@ class Engine:
         if r.timed_out and timeout < full:
             r.night_cut = True
             r.error = f"the night ended at {self.cfg.night_end}"
-        if mark_seen:
-            db.mark_seen(t["id"], up_to=given)
+        db.mark_seen([*given, *(inbox.given if inbox else [])])
         if r.session_id:
             db.update_thread(t["id"], session_id=r.session_id)
             t["session_id"] = r.session_id
@@ -1203,16 +1223,32 @@ class Engine:
         elif state in ("waiting", "done"):          # submitted for build: checked once, now, that there's enough
             upd |= {"state": "triage" if t["title"] else "queued", "now": int(now)}
         elif state == "discussing":
-            pass                                      # answered after the current answer
+            pass                                      # passed on to the answer under way (_pass_on)
         elif state == "building":
-            upd["now"] = int(now)                     # for the run that follows this one
+            upd["now"] = int(now)                     # should it need a run after this one
         elif now:
             upd["now"] = 1
         if upd:
             db.update_thread(thread_id, **upd)
+        if state in ("discussing", "building"):
+            self._pass_on(thread_id, mid)
         self.backoff.pop(thread_id, None)
         self.chat_wake.set()
         self.build_wake.set()
+
+    def _pass_on(self, thread_id: int, mid: int) -> None:
+        """A message sent while a run is going on its ticket goes to that run, so its one reply covers it too. Not if the
+        run has just finished: then it gets the next one."""
+        with self.inbox_lock:
+            inbox = self.inboxes.get(thread_id)
+            m = next((m for m in db.unseen_messages(thread_id) if m["id"] == mid), None)
+            if inbox and m and mid not in inbox.start and mid not in inbox.sent.values():
+                inbox.send(mid, fmt_messages([m]))
+
+    def _close_inbox(self, thread_id: int, inbox: claude.Inbox) -> None:
+        with self.inbox_lock:
+            if self.inboxes.get(thread_id) is inbox:
+                self.inboxes.pop(thread_id)
 
     def _drop_plan_answer(self, thread_id: int, upd: dict, now: bool) -> bool:
         """Sent in Build while a Plan answer is coming: that answer is thrown away (killed if it's running) and the
@@ -1239,6 +1275,7 @@ class Engine:
             with self.run_lock:
                 run = self.running.pop(thread_id, None)
                 self.doing.pop(thread_id, None)
+                self.inboxes.pop(thread_id, None)
                 if run:
                     self.stopped.add(run[0])
                 elif not self.can_stop(t):
@@ -1256,6 +1293,7 @@ class Engine:
         with self.run_lock:
             run = self.running.pop(thread_id, None)
             self.doing.pop(thread_id, None)
+            self.inboxes.pop(thread_id, None)
             if run:
                 self.stopped.add(run[0])
         if run:

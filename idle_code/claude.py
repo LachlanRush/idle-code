@@ -79,7 +79,9 @@ def parse_stream(lines) -> Result:
         elif t == "result":
             r.text = ev.get("result") or ""
             r.cost = ev.get("total_cost_usd")
-            r.turns = ev.get("num_turns")
+            if ev.get("num_turns") is not None:     # each turn counts its own (cost is the run's so far)
+                r.turns = (r.turns or 0) + ev["num_turns"]
+            r.error = ""                      # a message sent as it finished gets another turn: the last one counts
             r.ok = not ev.get("is_error") and ev.get("subtype") == "success"
             if not r.ok:
                 r.error = r.text or ev.get("subtype", "error")
@@ -102,7 +104,9 @@ class RunLog:
         self.offset = 0                      # read up to here (whole lines only)
         self.doing: dict[str, str] = {}      # tool calls going on: id → what it is, in Claude's words
         self.background: list[str] = []      # background jobs going on
-        self.resting = False                 # its turn is over: it's waiting for a background job
+        self.agents = False                  # one of them is an agent: it always ends, and Claude then goes on
+        self.resting = False                 # its turn is over: it's waiting for a background job, or a message
+        self.taken: set[str] = set()         # messages it has taken in (their uuids)
         self.lock = threading.Lock()         # several pages can ask at once
 
     def step(self) -> str:
@@ -118,6 +122,12 @@ class RunLog:
         with self.lock:
             self._read()
             return bool(self.background)
+
+    def turn(self) -> tuple[bool, bool, set[str]]:
+        """Is its turn over? Is an agent of its still going? And the messages it has taken in so far."""
+        with self.lock:
+            self._read()
+            return self.resting, self.agents, set(self.taken)
 
     def _read(self) -> None:
         try:
@@ -138,11 +148,16 @@ class RunLog:
         kind = ev.get("type")
         if kind == "system" and ev.get("subtype") == "background_tasks_changed":
             self.background = [one_line(t.get("description")) for t in ev["tasks"]]
+            self.agents = any(t.get("task_type") == "local_agent" for t in ev["tasks"])
+        elif kind == "system" and ev.get("subtype") == "init":      # another turn starts
+            self.resting = False
         elif kind == "result":
             self.doing.clear()
             self.resting = True
         elif kind in ("assistant", "user"):
             self.resting = False
+            if ev.get("isReplay"):
+                self.taken.add(ev.get("uuid"))
             content = ev["message"]["content"]
             for b in content if isinstance(content, list) else []:
                 if b.get("type") == "tool_use":
@@ -150,6 +165,81 @@ class RunLog:
                         self.doing[b["id"]] = step
                 elif b.get("type") == "tool_result":
                     self.doing.pop(b.get("tool_use_id"), None)
+
+
+SENT_MEANWHILE = ("\n\n(I sent this while you were working. I get one reply from this run: your last message. So deal "
+                  "with this as well as what I'd already asked, and cover all of it in that reply. If you had already "
+                  "written your reply, I haven't seen it: give me the whole of it again with this worked in, ending "
+                  "with the same JSON block.)")
+TAKE_IN_S = 30          # a message is taken in at once when a turn ends; after this long, it isn't going to be
+AGENTS_S = 1800         # with its turn over but an agent of its still going, it's kept open for messages this long at most
+
+
+class Inbox:
+    """What I send while a run is going: passed on to Claude Code as it works, the way its own terminal does it. It
+    takes a message in at its next step, or in another turn if it was just finishing, so one reply covers it all.
+    The run reads it from a file in its folder (/idle/inbox.jsonl), which is closed when Claude is done."""
+
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.path: Path | None = None        # once the run is starting
+        self.lines: list[str] = []           # sent before that
+        self.start: list[int] = []           # the messages in its prompt
+        self.sent: dict[str, int] = {}       # uuid → message id
+        self.given: list[int] = []           # the messages it has taken in: the rest go in a next run
+        self.closed = False
+        self.over_since: float | None = None
+
+    def send(self, mid: int, text: str) -> bool:
+        """False when the run has finished: it's for the next one."""
+        with self.lock:
+            if self.closed:
+                return False
+            uid = str(uuid.uuid4())
+            self.sent[uid] = mid
+            self._write(text + SENT_MEANWHILE, uid)
+            return True
+
+    def open(self, path: Path, prompt: str) -> None:
+        with self.lock:
+            early, self.lines, self.path = self.lines, [], path
+            self._write(prompt, str(uuid.uuid4()))
+            with path.open("a") as f:
+                f.writelines(early)
+
+    def _write(self, text: str, uid: str) -> None:
+        line = json.dumps({"type": "user", "uuid": uid, "message": {"role": "user", "content": text}}) + "\n"
+        if self.path is None:
+            self.lines.append(line)
+            return
+        with self.path.open("a") as f:
+            f.write(line)
+
+    def check(self, log: RunLog, ended: bool = False) -> None:
+        """Note what it has taken in, and close the inbox once it's done with nothing left to take in: it then ends."""
+        with self.lock:
+            over, agents, taken = log.turn()
+            self.given = [mid for uid, mid in self.sent.items() if uid in taken]
+            if self.closed:
+                return
+            if ended:
+                self.closed = True
+                return
+            if not over:
+                self.over_since = None
+                return
+            if self.over_since is None:
+                self.over_since = time.monotonic()
+            wait = TAKE_IN_S if len(self.given) < len(self.sent) else AGENTS_S if agents else 0
+            if time.monotonic() - self.over_since < wait:
+                return
+            with self.path.open("a") as f:
+                f.write("END\n")
+            self.closed = True
+
+    def follow(self, log: RunLog, ended: threading.Event) -> None:
+        while not ended.wait(0.3):
+            self.check(log)
 
 
 def one_line(text) -> str:
@@ -317,12 +407,13 @@ def wait_for(proc, log: RunLog, timeout_s: float | None, stall_s: float | None, 
 def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: str, session_id: str | None = None,
         readonly: bool = False, attachments: Path | None = None, timeout_s: int | None = None,
         stall_s: int | None = None, log_path: Path | None = None, persist: bool = True, fork: bool = False, on_start=None,
-        admin: dict | None = None) -> Result:
+        admin: dict | None = None, inbox: Inbox | None = None) -> Result:
     """fork: carry on the session in a copy of it, with a new id, leaving the session itself as it was (Plan runs:
     a stopped answer leaves no trace, and editing a message goes back to the copy from before it).
     timeout_s: stopped after that long. stall_s: stopped once it's hung for that long (wait_for).
     on_start(container name): called once the run has started, so it can be stopped.
-    admin: idle-code's own Plan and build runs: {"env": {...}} for the helper (walls.docker_args, ADMIN_NOTE)."""
+    admin: idle-code's own Plan and build runs: {"env": {...}} for the helper (walls.docker_args, ADMIN_NOTE).
+    inbox: what I send while it runs is passed on to it (Inbox)."""
     run_dir = cfgmod.DATA_DIR / "run-inputs" / uuid.uuid4().hex[:12]
     run_dir.mkdir(parents=True)
     image, note = project_image(cfg, p) if kind == "build" else (cfg.container["base_image"], "")
@@ -342,7 +433,8 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
     # Ask runs use Claude's own plan mode, so it knows from the start it's there to answer and plan, not change
     # anything; the read-only mount keeps changes impossible either way.
     perms = "--permission-mode plan" if kind == "ask" else "--dangerously-skip-permissions"
-    claude = ("claude -p \"$(cat /idle/prompt.md)\" --append-system-prompt \"$(cat /idle/system.md)\""
+    given = "--input-format stream-json --replay-user-messages" if inbox else "\"$(cat /idle/prompt.md)\""
+    claude = (f"claude -p {given} --append-system-prompt \"$(cat /idle/system.md)\""
               f" --model {shlex.quote(model)} {perms} --strict-mcp-config"
               + (f" --effort {shlex.quote(cfg.effort[kind])}" if cfg.effort.get(kind) else "") +
               " --output-format stream-json --verbose")
@@ -358,9 +450,14 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
         system += SAVED_NOTE.format(at=time.strftime("%A %Y-%m-%d %H:%M"))
     if any(a.startswith("IDLE_MODEL_URL=") for a in args):     # walls.DOORS
         system += MODEL_NOTE
-    (run_dir / "prompt.md").write_text(prompt)
+    if inbox:
+        inbox.open(run_dir / "inbox.jsonl", prompt)
+        stdin = "< <(tail -n +1 -f /idle/inbox.jsonl | sed -u '/^END$/Q')"      # open until idle-code closes it
+    else:
+        (run_dir / "prompt.md").write_text(prompt)
+        stdin = "</dev/null"
     (run_dir / "system.md").write_text(system)
-    inner = CONTAINER_PREP + "cd /work && " + claude + " </dev/null"
+    inner = CONTAINER_PREP + "cd /work && " + claude + " " + stdin
     cmd = args + ["bash", "-c", inner]
     tok = token(cfg)
     env = {**os.environ, **((admin or {}).get("env") or {}), "CLAUDE_CODE_OAUTH_TOKEN": tok}
@@ -370,10 +467,18 @@ def run(cfg: Config, p: Project, *, kind: str, prompt: str, system: str, model: 
         proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env)
         if on_start:
             on_start(name)
-        cut = wait_for(proc, RunLog(log_path), timeout_s, stall_s)
-        if cut:
-            subprocess.run(["docker", "kill", name], capture_output=True)
-            proc.wait()
+        runlog, ended = RunLog(log_path), threading.Event()
+        if inbox:
+            threading.Thread(target=inbox.follow, args=(runlog, ended), daemon=True, name=f"inbox-{name}").start()
+        try:
+            cut = wait_for(proc, runlog, timeout_s, stall_s)
+            if cut:
+                subprocess.run(["docker", "kill", name], capture_output=True)
+                proc.wait()
+        finally:
+            ended.set()
+            if inbox:
+                inbox.check(runlog, ended=True)
     for f in run_dir.iterdir():
         f.unlink()
     run_dir.rmdir()

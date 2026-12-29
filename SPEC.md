@@ -108,14 +108,21 @@ Runs as soon as a ticket arrives, read-only, on Sonnet.
 - The same request again, for something a related thread already did or is queued to do, is sorted as ask: it's
   answered ("it's already there", "already queued as #N"), not built twice.
 - To carry a thread on, I reply in its chat (or comment on its review point): that resumes its Claude session.
-- A reply that arrives while its thread is building gets a run of its own straight after: a run only counts as
-  seen the messages that existed when it started.
+- What I send while its thread is being answered or built is passed on to the run that's going, and one reply covers
+  it all (§6). A run only counts as seen the messages it took in; any others get a run of their own straight after.
 - A run that continues the other mode's session is told which mode it's in (a build after a Plan chat ends with the
   build block, so its review point isn't lost; a Plan answer after a build doesn't try to build).
 - If sorting misses a link, Claude still sees the earlier commit in `dev`'s history.
 
 ## 6. Replies
 
+- **Several messages, one reply:** a message sent while a Plan answer or a build is going is handed to that run the
+  way Claude Code's own terminal does it: it takes it in at its next step, or in another turn if it was just writing
+  its reply (that first version isn't shown). The run reads its prompt and these from `/idle/inbox.jsonl`
+  (`--input-format stream-json`), and its log acknowledges each one taken in; once its turn is over with nothing left
+  to take in, idle-code closes the inbox and the run ends (claude.Inbox). Sent in the last seconds after that, or
+  while a finished build deploys or its reply is being shortened, it gets a run of its own. Sent while a ticket is
+  being checked for build: if the check would ask me something, it's checked again with the new message first.
 - One reply per run: as short as possible, as long as it needs to be. Facts only, no headings or padding, ending with
   anything Claude needs from me.
 - Ask-mode runs use Claude's plan mode, with the project mounted read-only as well. They don't wait for the usage

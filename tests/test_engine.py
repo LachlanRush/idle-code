@@ -439,8 +439,108 @@ def test_build_without_enough_is_knocked_back_to_open(setup):
     assert db.messages(tid)[-1]["text"] == "Which colours should the theme have?"
 
 
-def test_message_sent_while_building_gets_its_own_run(setup, monkeypatch):
-    """An addition that arrives during a build (typed in, or sorted as a follow-up) isn't lost when the run ends."""
+def takes_in(kw):
+    """The run takes in everything it has been sent so far, as Claude Code does at its next step."""
+    kw["inbox"].given = list(kw["inbox"].sent.values())
+
+
+def test_messages_sent_while_it_answers_get_one_reply(setup):
+    e, repo, origin, script = setup
+    tid = plan_chat(e, script)
+    e.add_message(tid, "or green?")
+    seen = {}
+
+    def more(kw):
+        e.add_message(tid, "or red?")
+        e.add_message(tid, "what about the text?", attachments=[("a.txt", b"x")])
+        seen["passed on"] = [m for m in kw["inbox"].lines]
+        takes_in(kw)
+        e.add_message(tid, "too late")                                # it was just closing: not taken in
+    script.append({"kind": "ask", "kw": more, "data": {"reply": "Red, white text."}, "session": "s2"})
+    e.chat_step()
+    assert len(seen["passed on"]) == 2 and "or red?" in seen["passed on"][0] and "a.txt" in seen["passed on"][1]
+    assert [m["text"] for m in db.unseen_messages(tid)] == ["too late"] and db.thread(tid)["state"] == "discussing"
+    assert tid not in e.inboxes
+    script.append({"kind": "ask", "check": lambda pr: seen.update(prompt=pr), "data": {"reply": "ok"}, "session": "s3"})
+    e.chat_step()
+    assert "too late" in seen["prompt"] and "or red?" not in seen["prompt"]
+    assert db.thread(tid)["state"] == "waiting"
+    mine = {m["text"]: m for m in db.messages(tid)}
+    assert mine["or red?"]["given_session"] == mine["or green?"]["given_session"] == "s1"    # an edit goes back to before both
+
+
+def test_messages_sent_to_an_answer_i_stop_are_kept(setup, monkeypatch):
+    e, repo, origin, script = setup
+    monkeypatch.setattr(e, "_kill", lambda name: None)
+    tid = plan_chat(e, script)
+    e.add_message(tid, "or green?")
+
+    def more(kw):
+        e.add_message(tid, "or red?")
+        takes_in(kw)
+        e.stop(tid)
+    script.append({"kind": "ask", "kw": more, "killed": True})
+    e.chat_step()
+    assert [m["text"] for m in db.unseen_messages(tid)] == ["or green?", "or red?"]
+    assert db.thread(tid)["state"] == "waiting"
+
+
+def test_message_sent_while_building_is_part_of_that_build(setup):
+    e, repo, origin, script = setup
+    tid = e.new_ticket("demo", "make it blue", now=True)
+    script.append({"kind": "triage", "data": {"kind": "build", "title": "Blue"}})
+    e.chat_step()
+
+    def more(kw):
+        e.add_message(tid, "and make it bold too")
+        takes_in(kw)
+    script.append({"kind": "build", "kw": more, "edit": lambda r: (r / "app.txt").write_text("colour = blue, bold\n"),
+                   "data": {"reply": "Blue and bold.", "review_point": None}})
+    e.build_step()
+    assert db.thread(tid)["state"] == "done" and not db.unseen_messages(tid) and not script
+
+
+def test_message_sent_while_a_deploy_fails_goes_to_the_run_that_fixes_it(setup, monkeypatch):
+    e, repo, origin, script = setup
+    tid = e.new_ticket("demo", "make it blue", now=True)
+    script.append({"kind": "triage", "data": {"kind": "build", "title": "Blue"}})
+    e.chat_step()
+    results = [(False, "no such colour"), (True, "")]
+
+    def deploy(p, sha):
+        ok = results.pop(0)
+        if not ok[0]:
+            e.add_message(tid, "and bold")
+        return ok
+    monkeypatch.setattr(engine.gitops, "deploy", deploy)
+    script.append({"kind": "build", "edit": lambda r: (r / "app.txt").write_text("colour = bleu\n"), "data": {"reply": "Blue."}})
+    seen = {}
+
+    def fix(kw):
+        seen["sent"] = "".join(kw["inbox"].lines)
+        takes_in(kw)
+    script.append({"kind": "build", "kw": fix, "edit": lambda r: (r / "app.txt").write_text("colour = blue\n"),
+                   "data": {"reply": "Blue and bold."}})
+    e.build_step()
+    assert "and bold" in seen["sent"] and db.thread(tid)["state"] == "done" and not db.unseen_messages(tid)
+
+
+def test_message_sent_while_it_is_checked_is_checked_with_the_rest(setup):
+    e, repo, origin, script = setup
+    tid = plan_chat(e, script)
+    e.build_it(tid)
+    n = len(db.messages(tid))
+    script.append({"kind": "triage", "check": lambda pr: e.add_message(tid, "navy, that is"),
+                   "data": {"kind": "ask", "question": "Which blue?"}})
+    script.append({"kind": "triage", "check": lambda pr: assert_in("navy, that is", pr), "data": {"kind": "build"}})
+    e.chat_step()
+    assert db.thread(tid)["state"] == "triage" and len(db.messages(tid)) == n + 1       # the question isn't asked
+    e.chat_step()
+    assert db.thread(tid)["state"] == "queued"
+
+
+def test_message_a_build_no_longer_takes_in_gets_its_own_run(setup, monkeypatch):
+    """One that arrives as a build is ending isn't lost."""
     e, repo, origin, script = setup
     tid = e.new_ticket("demo", "make it blue", now=True)
     script.append({"kind": "triage", "data": {"kind": "build", "title": "Blue"}})

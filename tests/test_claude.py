@@ -120,3 +120,74 @@ def test_only_a_silent_run_is_hung(tmp_path, monkeypatch):
     path.write_text(json.dumps({"type": "system", "subtype": "background_tasks_changed",
                                 "tasks": [{"description": "Serve the app"}]}) + "\n")
     assert wait(FakeRun(monkeypatch, ends=3000)) == ""                                    # quiet, but waiting for a job
+
+
+# --- messages sent while a run is going ---
+
+def test_parse_stream_takes_the_last_turn():
+    turn = lambda text, **k: json.dumps({"type": "result", "subtype": "success", "is_error": False, "result": text,
+                                         "num_turns": 2, "total_cost_usd": 1.0} | k)
+    r = parse_stream([turn('{"reply": "one"}'), turn('{"reply": "one and two"}', total_cost_usd=1.5)])
+    assert r.ok and r.data == {"reply": "one and two"} and r.turns == 4 and r.cost == 1.5
+    r = parse_stream([turn("Overloaded", is_error=True), turn('{"reply": "both"}')])
+    assert r.ok and not r.error
+
+
+def inbox_run(tmp_path, monkeypatch):
+    clock = [0.0]
+    monkeypatch.setattr(claude.time, "monotonic", lambda: clock[0])
+    path, log = tmp_path / "inbox.jsonl", tmp_path / "run.jsonl"
+    log.write_text("")
+    box, runlog = claude.Inbox(), claude.RunLog(log)
+
+    def says(*events):
+        with log.open("a") as f:
+            f.writelines(json.dumps(e) + "\n" for e in events)
+        box.check(runlog)
+        return path.read_text().endswith("END\n")
+    return box, path, says, clock
+
+
+def took_in(box, mid):
+    uid = next(u for u, m in box.sent.items() if m == mid)
+    return {"type": "user", "uuid": uid, "isReplay": True, "message": {"role": "user", "content": "x"}}
+
+
+DONE = {"type": "result", "subtype": "success"}
+
+
+def test_inbox_passes_messages_on_and_closes_when_all_are_answered(tmp_path, monkeypatch):
+    box, path, says, clock = inbox_run(tmp_path, monkeypatch)
+    assert box.send(1, "while the container starts")
+    box.open(path, "the prompt")
+    assert box.send(2, "mid-way")
+    texts = [json.loads(x)["message"]["content"] for x in path.read_text().splitlines()]
+    assert texts[0] == "the prompt" and texts[1].startswith("while the") and texts[2].startswith("mid-way")
+    assert not says(took_in(box, 1), took_in(box, 2)) and box.given == [1, 2]
+    assert box.send(3, "as it writes its reply")
+    assert not says(DONE)                                              # another turn is coming, for that one
+    assert not says({"type": "system", "subtype": "init"}, took_in(box, 3))
+    assert says(DONE) and box.given == [1, 2, 3]
+    assert not box.send(4, "after it's done") and says()               # for the next run
+
+
+def test_inbox_never_holds_a_run_up_for_good(tmp_path, monkeypatch):
+    jobs = lambda *kinds: {"type": "system", "subtype": "background_tasks_changed",
+                           "tasks": [{"description": "x", "task_type": k} for k in kinds]}
+    box, path, says, clock = inbox_run(tmp_path, monkeypatch)
+    box.open(path, "p")
+    box.send(1, "never taken in")
+    assert not says(DONE)
+    clock[0] = claude.TAKE_IN_S
+    assert says() and box.given == []
+
+    for d in ("server", "agent"):
+        (tmp_path / d).mkdir()
+    box, path, says, clock = inbox_run(tmp_path / "server", monkeypatch)
+    box.open(path, "p")
+    assert says(jobs("local_bash"), DONE)                              # a server left running
+    box, path, says, clock = inbox_run(tmp_path / "agent", monkeypatch)
+    box.open(path, "p")
+    assert not says(jobs("local_agent"), DONE)                         # an agent: I can still add something
+    assert not says(jobs(), {"type": "system", "subtype": "init"})
+    assert says(DONE)
