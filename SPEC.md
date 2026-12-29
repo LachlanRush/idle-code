@@ -393,8 +393,9 @@ browsing history (`projects/focus/`: its commands, unit, and `setup.sh`, which I
 - Its own network (`idle-focus-app`, 10.201.50.0/24, made by idle-code; `APP_NETWORKS` in `idle_code/walls.py`), so focus's
   builds can't reach the running app. On it idle-code passes on the model, as above, and one page of goals:
   `GET /plan.json`, the day's goals and minutes. goals itself has no sign-in on this PC, so nothing else of it goes through.
-- It's reached at the PC's Tailscale address, port 8795, with a token (`~/.config/focus/env`, in no container but its own).
-  The firewall lets its answers back out to my tailnet, and no connection it starts itself.
+- It's reached at the PC's Tailscale address, port 8795, with no sign-in: every device on my tailnet is mine and counts
+  as secure (decided 2026-12-29; it started with a token, which focus #198 takes out). The firewall lets its answers back
+  out to my tailnet, and no connection it starts itself.
 - The history is in `~/.local/share/focus` on this PC (`/data` in there). The project's folder is read-only for it, so
   nothing of it ends up where a build looks.
 - A deploy restarts it on the new code and checks that it answers. Until `setup.sh` has been run, a deploy does nothing.
