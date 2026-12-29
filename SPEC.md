@@ -388,6 +388,18 @@ llama-server on this PC, so it can test its judging against the real model. Noth
 - The project, the server and the requests are in `idle_code/walls.py` (`DOORS`), so they only change with Apply. A new
   one also needs its line in `setup/firewall.nft` and, once, `sudo ufw allow` (`setup/host-setup.sh`).
 
+**focus's server runs in a container of its own** (decided 2026-12-29, #183), apart from its builds, as it holds my
+browsing history (`projects/focus/`: its commands, unit, and `setup.sh`, which I run once).
+- Its own network (`idle-focus-app`, 10.201.50.0/24, made by idle-code; `APP_NETWORKS` in `idle_code/walls.py`), so focus's
+  builds can't reach the running app. On it idle-code passes on the model, as above, and one page of goals:
+  `GET /plan.json`, the day's goals and minutes. goals itself has no sign-in on this PC, so nothing else of it goes through.
+- It's reached at the PC's Tailscale address, port 8795, with a token (`~/.config/focus/env`, in no container but its own).
+  The firewall lets its answers back out to my tailnet, and no connection it starts itself.
+- The history is in `~/.local/share/focus` on this PC (`/data` in there). The project's folder is read-only for it, so
+  nothing of it ends up where a build looks.
+- A deploy restarts it on the new code and checks that it answers. Until `setup.sh` has been run, a deploy does nothing.
+- Left over: it has open internet, like every container, and its code is what focus's builds write.
+
 **The walls** (`idle_code/walls.py`, `idle_code/helper.py`, `scripts/`, `setup/`, `projects/`): what any container is
 given (the `docker run` arguments), what the helper does, the firewall, and every command idle-code runs for a
 project.

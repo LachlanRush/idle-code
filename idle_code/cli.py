@@ -24,18 +24,26 @@ def serve(cfg: config.Config) -> None:
     helper_host = walls.helper_host(cfg)
     if helper_host:
         engine.helper.url = f"http://{helper_host}:{walls.HELPER_PORT}"
-    # What other projects' containers may use of this PC (walls.DOORS), each on its project's network only.
-    doors = walls.doors(cfg) if hasattr(walls, "doors") else []      # not there until its change to the walls is applied
     engine.start()
+
+    async def open_doors():
+        """What other projects' containers may use of this PC (walls.DOORS), each on its own network only. Docker may
+        still be starting when this does (at boot), so it looks again for a while."""
+        opened = {}
+        for _ in range(20):
+            for h, d in await asyncio.to_thread(walls.doors, cfg):
+                if (h, d["port"]) not in opened:
+                    server = uvicorn.Server(uvicorn.Config(helper.create_door_app(d), host=h, port=d["port"], log_level="warning"))
+                    opened[h, d["port"]] = asyncio.create_task(server.serve())
+            await asyncio.sleep(30)
+        await asyncio.gather(*opened.values())
 
     async def main():
         servers = [uvicorn.Server(uvicorn.Config(app, host=h, port=cfg.port, log_level="warning")) for h in cfg.hosts]
         if helper_host:
             servers.append(uvicorn.Server(uvicorn.Config(helper.create_helper_app(engine.helper), host=helper_host,
                                                          port=walls.HELPER_PORT, log_level="warning")))
-        servers += [uvicorn.Server(uvicorn.Config(helper.create_door_app(d), host=h, port=d["port"], log_level="warning"))
-                    for h, d in doors]
-        await asyncio.gather(*(s.serve() for s in servers))
+        await asyncio.gather(*(s.serve() for s in servers), open_doors())
 
     asyncio.run(main())
 

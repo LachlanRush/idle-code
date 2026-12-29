@@ -543,6 +543,19 @@ def test_a_door_passes_on_only_what_it_allows(door):
     assert got == []
 
 
+def test_a_door_passes_on_only_the_query_it_lists(door):
+    client, got, d = door
+    if not hasattr(walls, "APP_NETWORKS"):
+        pytest.skip("its change to the walls isn't applied")
+    plan = TestClient(helper.create_door_app(walls.APP_NETWORKS["focus"]["doors"][1] | {"to": d["to"]}))
+    assert plan.get("/plan.json?date=2026-12-29%26a%3D1&secret=1").status_code == 200
+    assert plan.get("/plan.json").status_code == 200
+    assert [g[1] for g in got] == ["/plan.json?date=2026-12-29%26a%3D1", "/plan.json"]
+    for method, path in (("GET", "/"), ("POST", "/plan.json"), ("POST", "/tick"), ("GET", "/goals")):
+        assert plan.request(method, path).status_code == 403
+    assert len(got) == 2
+
+
 def test_a_door_says_when_its_server_is_down(door):
     _, _, d = door
     client = TestClient(helper.create_door_app(d | {"to": "http://127.0.0.1:9"}))
@@ -558,6 +571,56 @@ def test_only_a_door_s_own_project_gets_its_address(door, monkeypatch, tmp_path)
             for p in (focus, other)]
     assert "IDLE_MODEL_URL=http://10.201.7.1:8782" in args[0] and not any("IDLE_MODEL_URL" in a for a in args[1])
     cfg.projects = {"focus": focus, "other": other}
-    assert walls.doors(cfg) == [("10.201.7.1", walls.DOORS["focus"])]
+    assert walls.doors(cfg)[0] == ("10.201.7.1", walls.DOORS["focus"])
     monkeypatch.setattr(walls, "gateway", lambda p: None)       # no network: nothing to listen on
     assert walls.doors(cfg) == []
+
+
+# --- a project's service on a network of its own (walls.APP_NETWORKS) ---
+
+def test_focus_s_server_runs_apart_from_its_builds(tmp_path, monkeypatch):
+    if not hasattr(walls, "APP_NETWORKS"):
+        pytest.skip("its change to the walls isn't applied")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(claude, "project_image", lambda cfg, p: ("img", ""))
+    monkeypatch.setattr(walls, "time_zone", lambda: "Europe/Berlin")
+    made, calls = set(), []
+
+    def docker(cmd, **kw):
+        calls.append(cmd)
+        if cmd[2] == "create":
+            made.add(cmd[3])
+        there = cmd[3] in made or cmd[3] == "idle-focus"
+        out = {"idle-focus": "10.201.7.1\n", "idle-focus-app": "10.201.50.1\n"}[cmd[3]] if there else ""
+        return subprocess.CompletedProcess(cmd, 0 if there else 1, out, "")
+
+    monkeypatch.setattr(walls.subprocess, "run", docker)
+    cfg = config.load(config.REPO / "config.example.toml")
+    p = config.Project(slug="focus", short="fo", path=tmp_path, network="idle-focus")
+    cfg.projects = {"focus": p}
+    args = walls.service_args(cfg, p, "focus")
+    after = lambda flag: [b for a, b in zip(args, args[1:]) if a == flag]
+    assert after("--network") == ["idle-focus-app"] and after("-p") == ["100.68.159.86:8795:8795"]
+    assert {"FOCUS_MODEL_URL=http://10.201.50.1:8782", "FOCUS_GOALS_URL=http://10.201.50.1:8783", "FOCUS_HOST=0.0.0.0",
+            "FOCUS_DATA=/data", "TZ=Europe/Berlin"} <= set(after("-e"))
+    assert f"{tmp_path}:/work:ro" in after("-v") and f"{tmp_path}/.local/share/focus:/data" in after("-v")
+    assert (tmp_path / ".local/share/focus").stat().st_mode & 0o777 == 0o700
+    assert after("--env-file") == [f"{tmp_path}/.config/focus/env"]
+    # Its builds stay on their own network, and get none of it.
+    build = " ".join(walls.docker_args(cfg, p, "n", "img", tmp_path, readonly=False, hardware=True, attachments=None))
+    assert "--network idle-focus " in build and not any(x in build for x in ("focus-app", "10.201.50", "share/focus", "FOCUS_"))
+    assert [(h, d["port"]) for h, d in walls.doors(cfg)] == [("10.201.7.1", 8782), ("10.201.50.1", 8782), ("10.201.50.1", 8783)]
+    assert sum(c[2] == "create" for c in calls) == 1        # made once
+    # The addresses in the firewall and setup are these.
+    own, rules = walls.APP_NETWORKS["focus"], (config.REPO / "setup" / "firewall.nft").read_text()
+    assert f'iifname "{own["bridge"]}" ip daddr 10.201.50.1 tcp dport {{ 8782, 8783 }} accept' in rules
+    assert len(own["bridge"]) <= 15 and own["subnet"] == "10.201.50.0/24"
+
+
+def test_this_pc_s_time_zone(tmp_path):
+    if not hasattr(walls, "time_zone"):
+        pytest.skip("its change to the walls isn't applied")
+    link = tmp_path / "localtime"
+    link.symlink_to("/usr/share/zoneinfo/Australia/Sydney")
+    assert walls.time_zone(link) == "Australia/Sydney"
+    assert walls.time_zone(tmp_path / "none") is None
