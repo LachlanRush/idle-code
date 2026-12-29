@@ -79,7 +79,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
   font-variant-numeric: tabular-nums; cursor: default; }
 .m-label { color: var(--faint); }
 .m-bar { width: 56px; height: 5px; border-radius: 3px; background: var(--line-2); overflow: hidden; }
-.m-bar i { display: block; height: 100%; border-radius: 3px; background: var(--brand); }
+.m-bar i { display: block; height: 100%; background: var(--brand); }   /* flat end (#199): a rounded one makes 30 % look like 25 */
 .meter.high .m-bar i { background: #e8955a; }
 .m-num { width: 4.5ch; text-align: left; color: var(--text-2); }   /* fixed and left-aligned (#117): the bars stay put and line up */
 
