@@ -1,0 +1,17 @@
+# goals' app, in its own container (projects/goals/commands.toml, [services]).
+# Installed as ~/.config/systemd/user/goals.service by setup.sh; a wall like the rest of this folder.
+[Unit]
+Description=goals: daily checklist from weekly goals, in its container (https://goals.lachlanrush.com)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/share/idle-code/app/.venv/bin/idle-code service goals goals
+ExecStop=/bin/sh -c 'docker stop -t 20 $$(docker ps -q --filter "name=-svc-goals$$")'
+SyslogIdentifier=goals
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

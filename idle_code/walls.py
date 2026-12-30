@@ -60,9 +60,15 @@ DOORS = {"focus": MODEL | {"env": "IDLE_MODEL_URL"}}
 
 # Projects whose service has a container network of its own, not its builds': builds can't reach the running app, and
 # what only the app may use (its own doors, as above) isn't open to them. focus: the model, and the day's plan from goals.
+# goals: the model (stream: its lessons come word by word, several requests at once), and tickets here: which projects it may
+# send them to (its feedback box and a goal's decisions), and whose it may see the replies to (helper.create_ticket_door).
 APP_NETWORKS = {"focus": {"network": "idle-focus-app", "bridge": "idl-fo-app", "subnet": "10.201.50.0/24", "doors": [
     MODEL | {"env": "FOCUS_MODEL_URL"},
     {"port": 8783, "to": "http://127.0.0.1:8790", "env": "FOCUS_GOALS_URL", "allow": {("GET", "/plan.json")}, "query": {"date"}},
+]}, "goals": {"network": "idle-goals-app", "bridge": "idl-go-app", "subnet": "10.201.51.0/24", "doors": [
+    MODEL | {"env": "GOALS_LLM_URL", "stream": True},
+    {"port": 8784, "to": "http://127.0.0.1:8780", "env": "GOALS_IDLE_URL",
+     "tickets": {"send": {"goals", "bank-security"}, "read": {"bank-security"}}},
 ]}}
 
 # Run first in every container: its volumes are created as root.
@@ -240,8 +246,8 @@ def service_args(cfg: Config, p: Project, name: str) -> list[str]:
     it gets what a build gets (its network, /work writable, git read-only), plus what it shows, and nothing of this PC.
     Its packages go in its own volume, so `uv sync` in its run installs them in there, not on this PC.
     Also: readonly (/work can't be written), publish (addresses of this PC it's reached at), data (a folder of this PC, at
-    /data), env, env_file (its secrets: a file of this PC), local_time (this PC's time zone, not UTC). A project in
-    APP_NETWORKS runs on that network, with its doors' addresses."""
+    /data), env, env_file (its secrets: a file of this PC), local_time (this PC's time zone, not UTC), claude (idle-code's
+    Claude login, which its builds have too: cli.py puts it in docker's environment). A project in APP_NETWORKS runs on that network, with its doors' addresses."""
     from . import claude                # claude imports this module
     svc = commands(p.slug)["run"][name]
     c = cfg.container
@@ -273,6 +279,8 @@ def service_args(cfg: Config, p: Project, name: str) -> list[str]:
         args += ["-e", f"TZ={zone}"]
     for k, v in svc.get("env", {}).items():
         args += ["-e", f"{k}={v}"]
+    if svc.get("claude"):
+        args += ["-e", "CLAUDE_CODE_OAUTH_TOKEN"]
     if svc.get("env_file"):
         args += ["--env-file", str(Path(svc["env_file"]).expanduser())]
     args += hidden(Project(**{**p.__dict__, "hide_files": [f for f in p.hide_files if f not in shown],

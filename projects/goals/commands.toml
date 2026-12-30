@@ -1,16 +1,35 @@
-# Every command idle-code runs for goals: its deploy, the check after it, and what the helper may do with its service.
-# A wall, like the rest of projects/: changed only with Apply on the page.
+# Every command idle-code runs for goals: its deploy, the check after it, and its service. A wall, like the rest of
+# projects/: changed only with Apply on the page.
 #
-# goals runs on this PC as me (its own unit: setup/goals.service in goals, port 8790), from ~/Projects/goals, not in a
-# container. It keeps the code it started with but reads its page templates from disk, so without a restart new pages
-# run on old code (idle-code #129). Restarting it starts code a build wrote, here on this PC: agreed in #129, an
-# exception to SPEC.md §11.
-
-services = ["goals"]        # the helper: its journal (any of idle-code's runs) and restart (builds)
+# The app runs on this PC in a container of its own (#190), not its builds': on its own network (walls.APP_NETWORKS), so
+# builds can't reach my live data or press its buttons. setup.sh here moves it in, once, and moves it back out
+# (setup.sh --back). Until it's in, it runs as before: on this PC as me, by goals' own unit (setup/goals.service there).
+# It keeps the code it started with but reads its page templates from disk, so each deploy restarts it (#129).
 
 deploy = [
-  { run = "env -u UV_PROJECT_ENVIRONMENT uv sync -q --frozen", when = ["pyproject.toml", "uv.lock"] },   # new packages, into the .venv it runs from
+  # Only while it isn't in its container: new packages, into the .venv it runs from. (In the container it does that itself.)
+  { run = "grep -qs 'idle-code service goals' ~/.config/systemd/user/goals.service || env -u UV_PROJECT_ENVIRONMENT uv sync -q --frozen", when = ["pyproject.toml", "uv.lock"] },
   { run = "systemctl --user restart goals" },
 ]
-# Its pages load; if not, its log goes to Claude with the failure.
-check = "curl -sS --fail-early -f -m 20 --retry 8 --retry-delay 1 --retry-all-errors http://127.0.0.1:8790/ http://127.0.0.1:8790/week http://127.0.0.1:8790/goals >/dev/null || { journalctl --user -u goals -n 40 --no-pager; exit 1; }"
+# Its pages load; if not, its log goes to Claude with the failure. New packages can take it a minute.
+check = """for i in $(seq 45); do
+  curl -sS -f -m 20 http://127.0.0.1:8790/ >/dev/null 2>&1 && break
+  sleep 2
+done
+curl -sS --fail-early -f -m 20 http://127.0.0.1:8790/ http://127.0.0.1:8790/week http://127.0.0.1:8790/goals >/dev/null && exit 0
+journalctl --user -u goals -n 40 --no-pager; exit 1"""
+
+[services.goals]
+run = "uv sync -q --frozen --no-dev && exec /home/claude/venv/bin/goals serve"
+readonly = true                             # it never writes in the project
+publish = ["127.0.0.1:8790:8790", "100.68.159.86:8790:8790"]   # this PC, and its Tailscale address (the tunnel, the phone app)
+data = "~/.local/share/goals"               # at /data: the database, notes, pages, and its chats with Claude
+claude = true                               # idle-code's Claude login (its builds have it too)
+local_time = true                           # its day starts at 4:00 here, not in UTC
+[services.goals.env]
+GOALS_HOSTS = "0.0.0.0"
+GOALS_PORT = "8790"
+GOALS_DATA = "/data"
+GOALS_LLM_WAIT = "20"                       # the model is reached through idle-code, which restarts at times
+CLAUDE_CONFIG_DIR = "/data/claude-home"     # where Claude Code keeps the chats it resumes
+PYTHONDONTWRITEBYTECODE = "1"

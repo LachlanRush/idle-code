@@ -9,6 +9,7 @@ create_door_app is what another project's containers may use of this PC (walls.D
 """
 from __future__ import annotations
 
+import json
 import logging
 import secrets
 import subprocess
@@ -20,6 +21,7 @@ from asyncio import get_running_loop
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from . import db, gitops, walls
@@ -29,6 +31,8 @@ log = logging.getLogger("idle-code")
 OUT_MAX = 20000                       # characters of a command's output given back (its end)
 DOOR_BODY_MAX = 1_000_000             # bytes in a request through a door
 DOOR_TIMEOUT_S = 300                  # the model can take minutes to load after a long time unused
+STREAM_TIMEOUT_S = 900                # through a door that streams: goals gives a long answer this long
+STREAMS_MAX = 8                       # requests at once through one of those; more wait their turn
 
 
 class Helper:
@@ -229,35 +233,143 @@ def create_helper_app(helper: Helper) -> FastAPI:
     return app
 
 
-def create_door_app(door: dict) -> FastAPI:
-    """Passes the requests a door allows (walls.DOORS) on to its server, one at a time, and refuses the rest. Only the
-    path, the body and the query's names it lists go through: no headers."""
-    app = FastAPI(title="idle-code door", docs_url=None, redoc_url=None, openapi_url=None)
-    one = ThreadPoolExecutor(max_workers=1)   # its own thread: a slow answer holds up neither the page nor the helper
+_streams = 0                           # answers on their way through a door that streams (doors_busy)
 
-    def ask(method: str, path: str, body: bytes) -> tuple[int, bytes, str]:
-        req = urllib.request.Request(door["to"] + path, body if method == "POST" else None, method=method,
-                                     headers={"Content-Type": "application/json"})
+
+def doors_busy() -> bool:
+    """A lesson's reply is on its way: idle-code waits a little with restarting (engine._restart_watch)."""
+    return _streams > 0
+
+
+def door_ask(door: dict, method: str, path: str, body: bytes, kind: str = "application/json") -> tuple[int, bytes, str]:
+    req = urllib.request.Request(door["to"] + path, body if method == "POST" else None, method=method,
+                                 headers={"Content-Type": kind})
+    try:
+        with urllib.request.urlopen(req, timeout=DOOR_TIMEOUT_S) as r:
+            return r.status, r.read(), r.headers.get("Content-Type", "application/json")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), e.headers.get("Content-Type", "application/json")
+    except OSError as e:
+        return 502, f"It isn't answering on the PC: {e}".encode(), "text/plain"
+
+
+async def door_body(request: Request) -> bytes:
+    body = b""
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > DOOR_BODY_MAX:
+            raise HTTPException(413, "Too big")
+    return body
+
+
+class _PassedOn(StreamingResponse):
+    """A stream that tidies up after itself however it ends, also when nobody's there to read it any more."""
+    done = staticmethod(lambda: None)
+
+    async def __call__(self, *a) -> None:
         try:
-            with urllib.request.urlopen(req, timeout=DOOR_TIMEOUT_S) as r:
-                return r.status, r.read(), r.headers.get("Content-Type", "application/json")
+            await super().__call__(*a)
+        finally:
+            self.done()
+
+
+async def door_stream(door: dict, pool: ThreadPoolExecutor, method: str, path: str, body: bytes) -> Response:
+    """The server's answer, passed on as it comes. If the one who asked goes away, the server is hung up on."""
+    global _streams
+    loop = get_running_loop()
+    req = urllib.request.Request(door["to"] + path, body if method == "POST" else None, method=method,
+                                 headers={"Content-Type": "application/json"})
+
+    def start():
+        try:
+            return urllib.request.urlopen(req, timeout=STREAM_TIMEOUT_S)
         except urllib.error.HTTPError as e:
-            return e.code, e.read(), e.headers.get("Content-Type", "application/json")
-        except OSError as e:
-            return 502, f"It isn't answering on the PC: {e}".encode(), "text/plain"
+            return e                        # an answer too: its code and text go back
+
+    _streams += 1
+    try:
+        r = await loop.run_in_executor(pool, start)
+    except BaseException as e:
+        _streams -= 1
+        if isinstance(e, OSError):
+            return Response(f"It isn't answering on the PC: {e}", 502, media_type="text/plain")
+        raise
+
+    async def pieces():
+        while piece := await loop.run_in_executor(pool, r.read1, 65536):
+            yield piece
+
+    def done():
+        global _streams
+        _streams -= 1
+        pool.submit(r.close)                # not here: it waits for a read that's still going
+
+    # Its length, if it said: an answer cut short is then seen as one.
+    size = {"Content-Length": n} if (n := r.headers.get("Content-Length")) else None
+    out = _PassedOn(pieces(), r.status, size, media_type=r.headers.get("Content-Type", "application/json"))
+    out.done = done
+    return out
+
+
+def create_door_app(door: dict) -> FastAPI:
+    """Passes the requests a door allows (walls.DOORS) on to its server, one at a time (stream: up to STREAMS_MAX, each
+    answer as it comes), and refuses the rest. Only the path, the body and the query's names it lists go through: no headers."""
+    if "tickets" in door:
+        return create_ticket_door(door)
+    app = FastAPI(title="idle-code door", docs_url=None, redoc_url=None, openapi_url=None)
+    # Its own threads: a slow answer holds up neither the page nor the helper.
+    pool = ThreadPoolExecutor(max_workers=STREAMS_MAX if door.get("stream") else 1)
 
     @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "PATCH", "DELETE"])
     async def through(path: str, request: Request):
         if (request.method, "/" + path) not in door["allow"]:
             raise HTTPException(403, "Not let through: only " + ", ".join(f"{m} {p}" for m, p in sorted(door["allow"])))
         query = urllib.parse.urlencode([(k, v) for k, v in request.query_params.multi_items() if k in door.get("query", ())])
-        body = b""
-        async for chunk in request.stream():
-            body += chunk
-            if len(body) > DOOR_BODY_MAX:
-                raise HTTPException(413, "Too big")
-        status, out, kind = await get_running_loop().run_in_executor(one, ask, request.method,
-                                                                "/" + path + ("?" + query if query else ""), body)
+        body = await door_body(request)
+        path = "/" + path + ("?" + query if query else "")
+        if door.get("stream"):
+            return await door_stream(door, pool, request.method, path, body)
+        status, out, kind = await get_running_loop().run_in_executor(pool, door_ask, door, request.method, path, body)
         return Response(out, status, media_type=kind)
+
+    return app
+
+
+def create_ticket_door(door: dict) -> FastAPI:
+    """Two of the page's own calls, for a project's running app (goals): lodge a ticket in the projects it may send to, and
+    see how one of the projects it may read is going. Of a ticket only the project, the text and the page it's from go
+    through (not `now`, files or a tool); of a thread only its state and what was said."""
+    app = FastAPI(title="idle-code tickets", docs_url=None, redoc_url=None, openapi_url=None)
+    pool = ThreadPoolExecutor(max_workers=2)
+    send, read = door["tickets"]["send"], door["tickets"]["read"]
+
+    async def ask(*a) -> tuple[int, bytes, str]:
+        return await get_running_loop().run_in_executor(pool, door_ask, door, *a)
+
+    @app.post("/api/tickets")
+    async def new(request: Request):
+        try:
+            form = dict(urllib.parse.parse_qsl((await door_body(request)).decode(), errors="strict"))
+            at = json.loads(form.get("context") or "null") or {}
+            at = {k: str(at[k])[:300] for k in ("page", "title") if k in at}
+        except (ValueError, TypeError):
+            raise HTTPException(400, "Couldn't read that")
+        if form.get("project") not in send:
+            raise HTTPException(403, f"Tickets from here only go to {', '.join(sorted(send))}")
+        ticket = {"project": form["project"], "text": form.get("text", "")} | ({"context": json.dumps(at)} if at else {})
+        status, out, kind = await ask("POST", "/api/tickets", urllib.parse.urlencode(ticket).encode(),
+                                      "application/x-www-form-urlencoded")
+        return Response(out, status, media_type=kind)
+
+    @app.get("/api/threads/{tid}")
+    async def thread(tid: int):
+        status, out, kind = await ask("GET", f"/api/threads/{tid}", b"")
+        if status != 200:
+            return Response(out, status, media_type=kind)
+        d = json.loads(out)
+        if d["thread"]["project"] not in read:
+            raise HTTPException(404, "Not a ticket you can see from here")
+        return {"thread": {k: d["thread"][k] for k in ("id", "project", "state")},
+                "messages": [{"author": m["author"], "text": m["text"]} for m in d["messages"]]}
 
     return app

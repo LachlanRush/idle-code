@@ -24,6 +24,8 @@ table inet idle_code {
 
     # focus's server (projects/focus): its answers to who asked it over Tailscale. It can't start a connection there.
     iifname "idl-fo-app" tcp sport 8795 ct state established accept comment "focus: its server's answers"
+    # goals' app (projects/goals): the same.
+    iifname "idl-go-app" tcp sport 8790 ct state established accept comment "goals: the app's answers"
 
     ip daddr @private4 drop
     meta nfproto ipv6 drop
@@ -38,6 +40,9 @@ table inet idle_code {
     # focus's server, on its own network: the model, the day's plan from goals (walls.APP_NETWORKS), and its answers to this PC.
     iifname "idl-fo-app" ip daddr 10.201.50.1 tcp dport { 8782, 8783 } accept comment "focus's server: the model, the plan"
     iifname "idl-fo-app" tcp sport 8795 ct state established accept comment "focus: its server's answers"
+    # goals' app, on its own network: the model, tickets here (walls.APP_NETWORKS), and its answers to this PC.
+    iifname "idl-go-app" ip daddr 10.201.51.1 tcp dport { 8782, 8784 } accept comment "goals' app: the model, tickets"
+    iifname "idl-go-app" tcp sport 8790 ct state established accept comment "goals: the app's answers"
     iifname "idl-*" drop comment "nothing on this PC itself"
   }
 }
