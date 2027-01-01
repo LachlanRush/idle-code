@@ -168,6 +168,7 @@ svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width:
 .msg.me { align-self: flex-end; max-width: 80%; background: var(--bubble); color: var(--text); padding: 9px 15px;
   border-radius: 18px 18px 6px 18px; font-size: 14.5px; }
 /* Claude's replies: serif, like Claude's chat. Paragraphs and lists with a little air between them. */
+.sending { align-self: flex-end; margin-top: -8px; color: var(--faint); font-size: 12px; }
 .msg.claude { font-family: var(--serif); font-size: 16.5px; line-height: 1.55; color: var(--text); letter-spacing: -.003em; }
 .prose > * { margin: 0 0 .65em; }
 .prose > :last-child { margin-bottom: 0; }

@@ -42,13 +42,18 @@ let toBottom = false;       // after I send something: show the end of the chat,
 const session = (() => { try { return sessionStorage; } catch { return null; } })();
 const unsent = (() => { try { return JSON.parse(session.getItem("unsent")) || {}; } catch { return {}; } })();
 function keepUnsent() {
-  try { session.setItem("unsent", JSON.stringify({drafts, toolPick, planPick: [...planPick]})); } catch { /* no storage: as before */ }
+  const all = {...drafts};                 // one still on its way too: closing the page now may be what stops it arriving
+  for (const s of sending) if (!s.done) all[s.to] = joined(s.text, all[s.to]);
+  try { session.setItem("unsent", JSON.stringify({drafts: all, toolPick, planPick: [...planPick]})); } catch { /* no storage: as before */ }
 }
+const joined = (a, b) => [a, b].filter((x) => x?.trim()).join("\n\n");
 const drafts = unsent.drafts || {};     // message box text, by thread id or "new:<project>"
+// My replies on their way: in the chat from the moment I send them, until a board that has them is drawn (#224).
+let sending = [];           // {to: thread id, text, files, after: the chat's last message then, slow, done: board loads started when it was in}
 let typedAt = 0;            // when I last typed in the message box
 const notices = {};         // a line above a chat's message box for a while, by thread id (e.g. "Reported")
 let editing = null;         // {id, text}: one of my messages being edited, in place
-let loads = 0, staleUpTo = 0; // board loads started; ones up to staleUpTo began before something I did: ignored
+let loads = 0, staleUpTo = 0; // board loads started; ones up to staleUpTo began before something I did, or before the one on screen: ignored
 let completeOpen = false;   // Complete is collapsed until I open it, each time the page is opened
 let seenOpen = new Set(), seenQueued = new Set();   // ids per column at the last render: one that changes column slides in
 
@@ -216,6 +221,24 @@ function message(m, slug, fresh) {
   return `<div class="msg idle">${esc(m.text)}</div>`;
 }
 
+// One of mine that's on its way: as it will look, and saying so if it's taking a while (a big file).
+function onItsWay(s) {
+  const files = s.files.length ? `<div class="files-out">${s.files.map((f) => `<span class="file-chip">${I.file}${esc(f.name)}</span>`).join("")}</div>` : "";
+  return `<div class="msg me ${s.drawn ? "" : "fresh"}"><div class="body">${md(s.text)}</div>${files}</div>`
+    + (s.slow && !s.done ? `<div class="sending">Sending…</div>` : "");
+}
+// A board arrived (load n): the ones it has are no longer on their way. It may have one before its own answer is back.
+function settleSent(n) {
+  const words = (x) => x.replace(/\r\n/g, "\n").trim(), taken = new Set();
+  sending = sending.filter((s) => {
+    const t = board.projects.map((p) => findThread(p, s.to)).find(Boolean);
+    const m = t?.messages.find((x) => x.author === "me" && x.id > s.after && !taken.has(x.id) && words(x.text) === words(s.text));
+    if (m) { taken.add(m.id); landed.add(m.id); s.landed = true; }
+    return !m && !(s.done != null && n > s.done);
+  });
+}
+const landed = new Set();   // messages that were on screen while on their way: they don't slide in again
+
 // ---------- tools: a chat worked through stages, leaving documents in the repo ----------
 const toolOf = (slug) => board?.tools?.find((x) => x.slug === slug);
 // A document's name under the reply: its path inside the tool's folder (research/rust.md → rust).
@@ -259,9 +282,10 @@ function renderThread(p, t) {
 
   if (editing && !t.messages.some((m) => m.id === editing.id && m.editable)) editing = null;   // left it, or it went to build
   // Only redraw the chat when it changed, so scrolling and selecting text aren't disturbed by the refresh.
-  const last = t.messages[t.messages.length - 1];
+  const last = t.messages[t.messages.length - 1], mine = sending.filter((s) => s.to === t.id);
   const sig = [t.id, t.state, t.messages.length, last?.id, t.limit_until, t.login_hold, t.retry?.at, t.tool ?? "", t.stage,
-    t.messages.map((m) => `${m.id}${m.editable ? "e" : ""}${m.text.length}`).join(","), editing?.id ?? "", t.now].join(":");
+    t.messages.map((m) => `${m.id}${m.editable ? "e" : ""}${m.text.length}f${m.attachments?.length || 0}`).join(","), editing?.id ?? "", t.now,
+    mine.map((s) => `${s.after}${s.slow && !s.done ? "s" : ""}${s.text.length}`).join(",")].join(":");
   let scroll = false;
   if (msgs.dataset.sig !== sig) {
     const [prevId, , , prevLast] = (msgs.dataset.sig || "").split(":");
@@ -272,7 +296,8 @@ function renderThread(p, t) {
       : t.login_hold && chatting ? `<div class="thinking limit">${I.pause}${LOGIN_TEXT}${renewLink}</div>`
       : t.retry ? `<div class="thinking limit">${I.pause}<span>${esc(retryText(t))}</span></div>`
       : chatting ? `<div class="thinking">${GLASS}<span class="doing"></span></div>` : "";
-    msgs.innerHTML = `<div class="messages-inner">${stageLine(t)}${t.messages.map((m) => message(m, p.slug, sameThread && m.id > +prevLast)).join("")}${tail}</div>`;
+    msgs.innerHTML = `<div class="messages-inner">${stageLine(t)}${t.messages.map((m) => message(m, p.slug, sameThread && m.id > +prevLast && !landed.has(m.id))).join("")}${mine.map(onItsWay).join("")}${tail}</div>`;
+    mine.forEach((s) => { s.drawn = true; });
     msgs.dataset.sig = sig;
     scroll = !sameThread || atBottom || toBottom;
   }
@@ -443,7 +468,7 @@ const version = document.documentElement.dataset.version;
 // In the middle of something a reload would spoil: a dialog open, a message being edited, sent or dragged, files picked,
 // or the message box typed in within the last minute. Text left in a message box doesn't count: it's kept (unsent).
 const midway = () => !!document.querySelector(".sheet:not([hidden])") || !!editing || !!drag
-  || !!$("#dock form")?.dataset.busy || !!$("#dock input[type=file]")?.files.length
+  || !!$("#dock form")?.dataset.busy || sending.some((s) => !s.done) || !!$("#dock input[type=file]")?.files.length
   || (Date.now() - typedAt < 60000 && !!$("#dock textarea")?.value.trim());
 // Loads the page again if idle-code now runs another version: once per version, so it can't go round in circles.
 function reloadIfOld() {
@@ -460,8 +485,10 @@ async function loadBoard() {
   const n = ++loads;
   let b;
   try { b = await api("/api/board"); } catch (e) { $("#usage").textContent = "Can't reach idle-code: " + e.message; return; }
-  if (n <= staleUpTo) return;                // asked for before Stop or an edit, which are already on screen
+  if (n <= staleUpTo) return;                // asked for before Stop, an edit or a newer board, which are already on screen
+  staleUpTo = n;
   board = b;
+  settleSent(n);
   if (reloadIfOld()) return;
   $("#usage").innerHTML = usageMeters(board.usage);
   render();
@@ -639,7 +666,11 @@ function markRead(t) {
 // The selected ticket left the board: joined to another one (follow it there), or done over a day ago (back to New).
 async function follow(slug, id) {
   let to = null;
-  try { to = (await api(`/api/threads/${id}`)).thread.merged_into; } catch {}
+  try {
+    const t = (await api(`/api/threads/${id}`)).thread;
+    if (t.project === slug && t.state !== "done" && t.state !== "merged") return void setTimeout(loadBoard, 1000);   // just sent: the next board has it
+    to = t.merged_into;
+  } catch {}
   if (where().sel === id) to ? go(slug, to) : go(slug);
 }
 
@@ -654,15 +685,18 @@ async function send(now) {
   if ($(".send", form).disabled || (runNow && !now)) return;
   const fd = new FormData(form);
   if (now) fd.append("now", "true");
-  form.dataset.busy = "1"; ta.disabled = true;
+  form.dataset.busy = "1";
+  const reply = sel != null && text ? showSent(form, sel, text) : null;
+  if (!reply) ta.disabled = true;
   try {
     if (sel == null) {
       fd.append("project", slug);
       const {id} = await post("/api/tickets", fd);
       delete drafts[`new:${slug}`];
+      staleUpTo = loads;
+      await loadBoard();                  // the text stays in the box until its chat can open
       delete toolPick[`new:${slug}`]; syncToolPick(`new:${slug}`);
-      form.reset(); ta.value = "";
-      await loadBoard();
+      form.reset(); ta.value = ""; $(".picked", form).innerHTML = "";
       return go(slug, id);                // the new ticket opens, like a new chat
     } else if (runNow) {
       await post(`/api/threads/${sel}/now`);
@@ -670,13 +704,50 @@ async function send(now) {
       if (waiting && mode === "ask") { await post(`/api/threads/${sel}/plan`); planPick.delete(sel); }   // back to Open
       if (text) await post(`/api/threads/${sel}/messages`, fd);
       else if (!waiting && mode === "build") await post(`/api/threads/${sel}/build`, {now: !!now});   // the plan so far is enough
-      delete drafts[sel];
-      form.reset(); ta.value = ""; grow(ta); $(".picked", form).innerHTML = "";
     }
-    toBottom = true;
+    if (reply) { reply.done = staleUpTo = loads; render(); }       // boards asked for before it was in don't have it
+    else toBottom = true;
     await loadBoard();
-  } catch (err) { alert("Couldn't send: " + err.message); }
-  finally { toBottom = false; delete form.dataset.busy; ta.disabled = false; syncDock(findThread(board?.projects.find((p) => p.slug === slug), sel)); }
+  } catch (err) {
+    if (reply) await loadBoard();         // it may have got there, with only the answer lost
+    if (!reply?.landed) {
+      if (reply) takeBack(reply);
+      alert("Couldn't send: " + err.message);
+    }
+  } finally {
+    toBottom = false; delete form.dataset.busy; ta.disabled = false;
+    if (reply) clearTimeout(reply.timer);
+    const at = where();
+    syncDock(findThread(board?.projects.find((p) => p.slug === at.slug), at.sel));
+  }
+}
+
+// A reply goes from the box into the chat as I send it, without waiting for a file to upload or the next board.
+function showSent(form, to, text) {
+  const t = findThread(board.projects.find((p) => p.slug === where().slug), to), ta = $("textarea", form);
+  const s = {to, text, files: [...$("input[type=file]", form).files], after: t?.messages.at(-1)?.id ?? 0};
+  s.timer = setTimeout(() => { s.slow = true; render(); }, 600);
+  sending.push(s);
+  delete drafts[to];
+  form.reset(); ta.value = ""; grow(ta); $(".picked", form).innerHTML = "";
+  toBottom = true;
+  render();
+  toBottom = false;
+  return s;
+}
+// It didn't get there: back in its box, files too, before anything I've typed since.
+function takeBack(s) {
+  sending = sending.filter((x) => x !== s);
+  drafts[s.to] = joined(s.text, drafts[s.to]);
+  const form = $(`#dock form[data-draft="${s.to}"]`);
+  if (form) {
+    const ta = $("textarea", form), input = $("input[type=file]", form), dt = new DataTransfer();
+    [...s.files, ...input.files].forEach((f) => dt.items.add(f));
+    input.files = dt.files;
+    showPicked(input);
+    ta.value = drafts[s.to]; grow(ta);
+  }
+  render();
 }
 
 // Holding the send button in Build, or on a new ticket: the arrow turns into ⚡, and letting go sends it to be built now,
@@ -1468,10 +1539,12 @@ document.addEventListener("submit", async (e) => {
 });
 
 document.addEventListener("change", (e) => {
-  if (e.target.type !== "file") return;
-  const picked = $(".picked", e.target.closest("form"));
-  if (picked) picked.innerHTML = [...e.target.files].map((f) => `<span class="file-chip">${I.file}${esc(f.name)}</span>`).join("");
+  if (e.target.type === "file") showPicked(e.target);
 });
+function showPicked(input) {
+  const picked = $(".picked", input.closest("form"));
+  if (picked) picked.innerHTML = [...input.files].map((f) => `<span class="file-chip">${I.file}${esc(f.name)}</span>`).join("");
+}
 
 // A font that didn't arrive (a dropped connection) leaves the text in the device's own font until the page is next
 // loaded: the browser never asks for it again. So ask again, until it's here (#187).

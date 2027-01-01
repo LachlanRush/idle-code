@@ -563,7 +563,9 @@ the right. The address says what's open (`#/project/id`), so the phone's back bu
   back: the build goes with the recommendation. It moves to Queued straight away, being checked; if such a choice
   is still open, it bounces back to Open in Plan, asking it. Plan chats work the same way: Claude looks things up and
   makes routine choices itself (saying what it chose), and asks only about those. A queued ticket
-  isn't checked again. (A new ticket is checked in Open instead, since most become chats.) **Enter** sends (Build: tonight; holding ➤ builds it now, a new ticket too, §4), Ctrl+Enter does nothing,
+  isn't checked again. (A new ticket is checked in Open instead, since most become chats.) What I send is in the chat straight away, files
+  too ("Sending…" under it while a big one uploads), and stays there; if it doesn't get through, it's back in the
+  message box with its files. **Enter** sends (Build: tonight; holding ➤ builds it now, a new ticket too, §4), Ctrl+Enter does nothing,
   **Shift+Enter** = new line, **Tab** switches Plan / Build. On a phone (touch screen) Enter is a new line in every text box (message, edit, report):
   sending is the button.
 - **Queued** (left, under Open): tickets waiting to build or running, in the same look as Open, with ⚡ (run now;
